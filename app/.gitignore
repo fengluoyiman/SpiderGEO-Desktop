@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+*.log
+.npm-cache/
+selftest-result.json
+argv-dump.json
+ready-dump.json
+cli-result.json
+release-latest/
+release/

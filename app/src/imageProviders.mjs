@@ -1,0 +1,56 @@
+export const IMAGE_RATIOS = ['1:1', '16:9', '9:16', '3:4'];
+
+export function arkSize(ratio) {
+  return ({ '1:1': '2048x2048', '16:9': '2560x1440', '9:16': '1440x2560', '3:4': '1536x2048' })[ratio] || '2048x2048';
+}
+
+function normalizeReferenceImages({ referenceImage = '', referenceImages = [] } = {}) {
+  const list = Array.isArray(referenceImages) ? referenceImages.filter(Boolean) : [];
+  return list.length ? list : (referenceImage ? [referenceImage] : []);
+}
+
+export function buildArkPayload({ prompt, ratio = '1:1', count = 1, referenceImage, referenceImages, model = 'doubao-seedream-3-0-t2i' }) {
+  const payload = {
+    model: String(model || 'doubao-seedream-3-0-t2i'),
+    prompt: String(prompt || '').trim(),
+    size: arkSize(ratio),
+    response_format: 'url',
+    watermark: false,
+    sequential_image_generation: 'disabled',
+    n: Math.max(1, Math.min(4, Number(count) || 1)),
+  };
+  const refs = normalizeReferenceImages({ referenceImage, referenceImages });
+  if (refs.length === 1) payload.image = refs[0];
+  if (refs.length > 1) payload.image = refs;
+  return payload;
+}
+
+export function normalizeArkImages(body) {
+  const images = Array.isArray(body?.data) ? body.data : [];
+  return images.map(item => {
+    const url = typeof item.url === 'string' ? item.url : '';
+    const b64 = typeof item.b64_json === 'string' ? item.b64_json : '';
+    if (url) return { url };
+    if (b64) return { dataUrl: `data:image/png;base64,${b64}` };
+    return null;
+  }).filter(Boolean);
+}
+
+export function buildWebUiPayload({ prompt, ratio = '1:1', count = 1, referenceImage, referenceImages, width, height }) {
+  const dimensions = ({
+    '1:1': [1024, 1024], '16:9': [1280, 720], '9:16': [720, 1280], '3:4': [768, 1024],
+  })[ratio] || [1024, 1024];
+  const w = Math.max(256, Math.min(2048, Math.round(Number(width) || dimensions[0])));
+  const h = Math.max(256, Math.min(2048, Math.round(Number(height) || dimensions[1])));
+  return {
+    prompt: String(prompt || '').trim(),
+    negative_prompt: '',
+    width: w - (w % 8),
+    height: h - (h % 8),
+    batch_size: Math.max(1, Math.min(4, Number(count) || 1)),
+    steps: 28,
+    sampler_name: 'Euler a',
+    cfg_scale: 7,
+    ...(normalizeReferenceImages({ referenceImage, referenceImages }).length ? { init_images: normalizeReferenceImages({ referenceImage, referenceImages }), denoising_strength: 0.65 } : {}),
+  };
+}
