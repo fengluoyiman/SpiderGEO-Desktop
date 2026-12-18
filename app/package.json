@@ -1,6 +1,6 @@
 {
   "name": "spider-geo",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "license": "GPL-3.0-only",
   "description": "蜘蛛GEO — 品牌内容生产工具",
   "main": "electron/main.js",
@@ -12,7 +12,7 @@
     "test": "node --test test/*.test.mjs",
     "test:browser": "node --test --test-concurrency=1 test/*.browser.mjs",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder"
+    "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
     "@xyflow/react": "^12.3.0",
@@ -33,8 +33,14 @@
       "output": "release"
     },
     "extraResources": [
-      { "from": "../LICENSE", "to": "SpiderGEO-LICENSE.txt" },
-      { "from": "../THIRD_PARTY_NOTICES.md", "to": "SpiderGEO-NOTICES.md" }
+      {
+        "from": "../LICENSE",
+        "to": "SpiderGEO-LICENSE.txt"
+      },
+      {
+        "from": "../THIRD_PARTY_NOTICES.md",
+        "to": "SpiderGEO-NOTICES.md"
+      }
     ],
     "files": [
       "electron/**",
@@ -42,8 +48,20 @@
       "package.json"
     ],
     "win": {
-      "target": "dir",
+      "target": "nsis",
       "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "runAfterFinish": false,
+      "artifactName": "SpiderGEO-Setup-${version}-${arch}.${ext}"
     }
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fengluoyiman/SpiderGEO-Desktop.git"
+  },
+  "author": "SpiderGEO contributors"
 }

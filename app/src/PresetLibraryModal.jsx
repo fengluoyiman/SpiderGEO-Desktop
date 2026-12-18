@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { buildImagePresets, copyPreset, importPresets } from './presets.mjs';
+import { readWritingSkill } from './writingSkill.mjs';
 import { SYSTEM_CONTENT_PROFILES, copyContentProfile, importContentProfiles } from './contentProfiles.mjs';
 
 export default function PresetLibraryModal({ store, initialPresetId = '', mutateStore, toast, onClose }) {
@@ -92,9 +93,12 @@ export default function PresetLibraryModal({ store, initialPresetId = '', mutate
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      const imported = importContentProfiles(JSON.parse(await file.text()), profiles);
+      const isSkill = /\.(md|markdown)$/i.test(file.name);
+      if (isSkill && file.size > 1024 * 1024) throw new Error('Skill 文件过大，请仅上传写作指令');
+      const raw = await file.text();
+      const imported = importContentProfiles(isSkill ? readWritingSkill(raw, file.name) : JSON.parse(raw), profiles);
       if (!imported.length) throw new Error('没有有效的内容生成方案');
-      mutateStore(s => { s.settings.contentProfiles = [...(s.settings.contentProfiles || []).filter(profile => !profile.system), ...imported.map(profile => ({ ...profile, system: false }))]; });
+      mutateStore(s => { s.settings.contentProfiles = [...(s.settings.contentProfiles || []), ...imported.map(profile => ({ ...profile, system: false }))]; });
       toast(`已导入 ${imported.length} 个内容生成方案`);
     } catch (error) { toast('方案导入失败：' + String(error.message || error)); }
     event.target.value = '';
@@ -133,8 +137,9 @@ export default function PresetLibraryModal({ store, initialPresetId = '', mutate
         <div className="field"><label htmlFor="profile-rule">内容准则</label><textarea id="profile-rule" rows={6} value={profileRule} onChange={event => setProfileRule(event.target.value)} placeholder="写明素材使用、事实依据、语言和篇幅要求" /></div>
         <div className="field"><label htmlFor="profile-structure">输出结构</label><textarea id="profile-structure" rows={3} value={profileStructure} onChange={event => setProfileStructure(event.target.value)} placeholder="写明需要输出哪些部分。图文可按“第 1 页、 第 2 页”组织" /></div>
         <button className="btn primary" style={{ marginTop: 8 }} onClick={addProfile}>保存内容生成方案</button>
-        <button className="btn" style={{ marginTop: 8, marginLeft: 8 }} onClick={() => profileFileRef.current?.click()}>导入方案 JSON</button>
-        <input ref={profileFileRef} type="file" accept=".json,application/json" hidden onChange={importProfiles} />
+        <button className="btn" style={{ marginTop: 8, marginLeft: 8 }} onClick={() => profileFileRef.current?.click()}>导入 Skill / JSON</button>
+        <div className="hint-line">选择 SKILL.md 导入写作指令，再到生成节点选择内容方案。只读取 Markdown 文本，不运行脚本。</div>
+        <input ref={profileFileRef} type="file" aria-label="上传写作 Skill 或方案 JSON" accept=".md,.markdown,.json,text/markdown,application/json" hidden onChange={importProfiles} />
       </div>
       <h4 className="library-section-title">文本内容生成方案（{profiles.length}）</h4>
       <div className="preset-list">{profiles.map(profile => <div className="preset-row" key={profile.id}><div><b>{profile.name}</b><span className="badge gray">{profile.system ? '系统' : '自建'}</span><div className="hint-line">{profile.description || '包含任务指令、内容准则和输出结构'}</div></div><div className="preset-actions"><button className="btn" onClick={() => setViewingProfile(profile)}>查看方案</button><button className="btn" onClick={() => duplicateProfile(profile)}>复制并编辑</button><button className="btn" onClick={() => exportJson(profile.name, { profiles: [profile] })}>导出</button>{!profile.system && <button className="btn" onClick={() => removeProfile(profile.id)}>删除</button>}</div></div>)}</div>

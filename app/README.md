@@ -1,6 +1,14 @@
 # 桌面端开发
 
-在本目录运行命令。首次安装用 `npm ci`，启动用 `npm run app`。如果用 `npm start`，Electron 会直接打开上次构建的页面。
+需要 Node.js 22.12 或更高版本。在仓库根目录运行以下命令。
+
+```sh
+cd app
+npm ci
+npm run app
+```
+
+下面的命令都在 `app` 目录运行。如果用 `npm start`，Electron 会直接打开上次构建的页面。
 
 ## 测试
 
@@ -19,8 +27,8 @@ npm run selftest
 
 ```sh
 npm run build
-npm run pack -- --win --x64
+npm run dist
 npm run selftest -- release/win-unpacked/SpiderGEO.exe
 ```
 
-运行 `release/win-unpacked/SpiderGEO.exe` 即可打开应用。拷贝到另一台电脑时，带上整个 `win-unpacked` 文件夹。
+`npm run dist` 会在 `release/` 目录生成 64 位 NSIS 安装包，不会自动上传。只需要解压目录时，改用 `npm run pack -- --win --x64`。发布请使用干净的公开版源码，避免带入本地题库、旧构建文件和个人资料。

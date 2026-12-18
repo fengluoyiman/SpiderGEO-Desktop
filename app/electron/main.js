@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain, net, shell, safeStorage, clipboard, nativeImage, dialog } = require('electron');
+const { capturePage } = require('./capture.cjs');
 const fs = require('fs');
 const path = require('path');
 const { createSSEParser } = require('./sse.js');
@@ -274,7 +275,7 @@ ipcMain.handle('export-pdf', async (_e, { html, brandDir, name }) => {
 ipcMain.handle('export-image', async (_e, { pages, width, height, brandDir, name }) => {
   const out = [];
   for (let i = 0; i < pages.length; i++) {
-    const img = await renderOffscreen(pages[i], width, height, contents => contents.capturePage(undefined, { stayHidden: true }));
+    const img = await renderOffscreen(pages[i], width, height, capturePage);
     if (img.isEmpty()) throw new Error(`第 ${i + 1} 页未能生成图片`);
     out.push(writeOut(brandDir, `${name}-第${i + 1}页`, 'png', img.toPNG()));
   }

@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { capturePage } = require('./capture.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -82,7 +83,7 @@ function startSelftest(app) {
         assert.equal(artifacts.pdf.subarray(0, 5).toString('ascii'), '%PDF-');
         assert.ok(artifacts.png.length > 100 && artifacts.png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')), 'PNG 导出无效');
         const screenshot = path.join(profile, 'electron-shot.png');
-        const image = await contents.capturePage(undefined, { stayHidden: true });
+        const image = await capturePage(contents);
         assert.ok(!image.isEmpty(), '画布截图为空');
         fs.writeFileSync(screenshot, image.toPNG());
         stage = 'monitor and close';

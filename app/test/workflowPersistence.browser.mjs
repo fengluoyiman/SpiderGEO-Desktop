@@ -52,7 +52,17 @@ test('切换品牌和画布时保存编辑、撤销与异步结果，知识库�
     await waitSaved(['requirement', '立即切换']);
     await page.locator('.canvas-nav-main').first().click();
     assert.equal(await field.inputValue(), '立即切换');
+    await button('文本提示词').click();
+    const picker = page.waitForEvent('filechooser');
+    await button('导入 Skill / JSON').click();
+    await (await picker).setFiles({
+      name: 'SKILL.md', mimeType: 'text/markdown',
+      buffer: Buffer.from('---\nname: 对照表写作\ndescription: 对比两款产品\n---\n逐行核对参数和出处。'),
+    });
+    await page.locator('.preset-row').getByText('对照表写作', { exact: true }).waitFor();
+    await page.locator('.preset-modal .modal-head .close').click();
     await button('生成设置', gen).click();
+    await gen.getByLabel('内容方案').selectOption({ label: '对照表写作' });
     await gen.locator('.node-check-row input').uncheck();
     await waitSaved(['autoRefine', false]);
     await gen.getByLabel('生成模式').selectOption('fast');
@@ -61,6 +71,7 @@ test('切换品牌和画布时保存编辑、撤销与异步结果，知识库�
     await button('生成', gen).click();
     await page.waitForFunction(() => !!window.complete);
     const prompt = await page.evaluate(() => window.promptText);
+    assert.ok(prompt.includes('逐行核对参数和出处。'));
     assert.equal(prompt.match(/tail-0/g)?.length, 1);
     assert.ok(!prompt.includes('tail-19'));
     await button('新建品牌').click();
