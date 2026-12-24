@@ -152,7 +152,9 @@ test('Mac 安装包链接和通用包的版本一致，云端在只读映像上�
 test('发布检查拒绝附带的资料、私钥、预置题库和嵌入式令牌', () => {
   const { checkArchive } = require('../scripts/checkArchive.cjs');
   const files = ['electron/main.js', 'dist/index.html', 'dist/assets/app.js', 'package.json'];
-  checkArchive(files, () => 'ok');
+  const seen = [];
+  checkArchive(files.map(f => '/' + f), file => { seen.push(file); return '--xy-minimap-mask-background-color-default'; });
+  assert.deepEqual(seen, files.map(f => require('node:path').normalize(f)));
   for (const bad of ['dist/knowledge-base/a.txt', 'dist/a.pfx', 'dist/aCustomQuestions.mjs', 'data.json', 'electron/.env']) {
     assert.throws(() => checkArchive([...files,bad], () => ''), /非发布文件/);
   }
