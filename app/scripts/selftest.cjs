@@ -5,8 +5,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { resolvePackagedExecutable } = require('../electron/platformPaths.cjs');
 const packageExe = process.argv[2];
-const executable = packageExe ? path.resolve(packageExe) : require('electron');
+const executable = packageExe ? resolvePackagedExecutable(packageExe) : require('electron');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spidergeo-qa-'));
 const args = packageExe ? ['--selftest'] : [path.join(__dirname, '..'), '--selftest'];
 const env = { ...process.env, SPIDER_GEO_SELFTEST_ROOT: root };

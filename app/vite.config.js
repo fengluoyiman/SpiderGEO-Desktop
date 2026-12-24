@@ -10,10 +10,16 @@ const stripCrossorigin = () => ({
   },
 });
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: './',
   crossorigin: false,
-  plugins: [react(), stripCrossorigin()],
+  plugins: [react(), stripCrossorigin(), mode === 'distribution' && {
+    name: 'omit-private-presets',
+    enforce: 'pre',
+    load(id) {
+      if (id.endsWith('CustomQuestions.mjs')) return 'export {};';
+    },
+  }],
   root: 'src',
   build: {
     outDir: '../dist',
@@ -22,4 +28,4 @@ export default defineConfig({
       output: { manualChunks: { canvas: ['react', 'react-dom', '@xyflow/react'] } },
     },
   },
-});
+}));

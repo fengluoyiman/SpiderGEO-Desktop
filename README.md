@@ -1,10 +1,12 @@
 # 蜘蛛 GEO
 
-[下载 Windows 64 位安装包（v0.2.2）](https://github.com/fengluoyiman/SpiderGEO-Desktop/releases/download/v0.2.2/SpiderGEO-Setup-0.2.2-x64.exe) · [版本记录与校验文件](https://github.com/fengluoyiman/SpiderGEO-Desktop/releases) · [从源码运行](app/README.md)
+[下载 Windows 64 位安装包（v0.3.0）](https://github.com/fengluoyiman/SpiderGEO-Desktop/releases/download/v0.3.0/SpiderGEO-Setup-0.3.0-x64.exe) · [下载 Mac 通用版（v0.3.0）](https://github.com/fengluoyiman/SpiderGEO-Desktop/releases/download/v0.3.0/SpiderGEO-0.3.0-universal.dmg) · [版本记录与校验文件](https://github.com/fengluoyiman/SpiderGEO-Desktop/releases) · [从源码运行](app/README.md)
 
 蜘蛛 GEO 有两个工作区。**内容画布**用品牌知识库和行业资料写文章、做配图。**数据监控**把客户常问的问题发到 AI 平台，记录各家怎么回答、提到哪些品牌、引用了哪些网页，再生成一份 GEO 诊断报告。
 
-安装后可以先新建一个品牌。只想写稿，先在「设置」填好文本模型的 API 地址、模型名和 API Key。想看各平台的实际回答，准备好 Microsoft Edge 和要监控的平台账号。
+安装后可以先新建一个品牌。只想写稿，先在「设置」填好文本模型的 API 地址、模型名和 API Key。想看各平台的实际回答，准备好 Microsoft Edge 或 Google Chrome 和要监控的平台账号。
+
+Windows 下载 EXE，按向导安装。Mac 下载 DMG，打开后把 SpiderGEO 拖入「应用程序」。Apple 芯片和 Intel 用同一个安装包。两端都没有开发者证书签名，Mac 版也未经过 Apple 公证，系统可能提示风险或阻止启动。
 
 ## 一、GEO 内容生成
 
@@ -53,7 +55,7 @@ description: 帮第一次购买的读者按使用场景选型
 
 ## 二、数据监控
 
-**监控采集的是用户在平台网页上看到的回答。** 蜘蛛 GEO 通过 Edge 打开平台网页，模拟用户新建对话、输入问题、等待回答的过程，记录回答正文和能获取到的引用链接。
+**监控采集的是用户在平台网页上看到的回答。** 蜘蛛 GEO 通过 Edge 或 Chrome 打开平台网页，模拟用户新建对话、输入问题、等待回答的过程，记录回答正文和能获取到的引用链接。
 
 同一个问题，平台网页版和模型 API 可能采用不同的联网检索方式，引用的网页也可能不同。如果你想知道客户在平台上能否看到自己的品牌，直接核对网页回答和原始信源更贴近实际使用场景。报告可以追溯到具体问题和回答，方便判断一次推荐来自哪里。
 
@@ -94,6 +96,6 @@ description: 帮第一次购买的读者按使用场景选型
 
 品牌、画布和设置保存在 `%LOCALAPPDATA%\spider-geo\data.json`，`data.json.bak` 保留上一版。API Key 使用系统加密功能保存在本机。调用外部服务时，相关素材、写作指令或待分析的回答会发送给所选服务。请先确认资料可以对外使用。
 
-公开版不附带个人知识库、监控存档、登录信息或模型密钥。安装包未做 Windows 代码签名，可从 [Releases](https://github.com/fengluoyiman/SpiderGEO-Desktop/releases) 下载对应的 SHA-256 校验文件。
+公开版不附带个人知识库、监控存档、登录信息或模型密钥。两个安装包都可从 [Releases](https://github.com/fengluoyiman/SpiderGEO-Desktop/releases) 下载对应的 SHA-256 校验文件。
 
 [开发、测试和打包](app/README.md) · [GNU GPL 3.0](LICENSE)（GPL-3.0-only）· [第三方组件许可](THIRD_PARTY_NOTICES.md)

@@ -65,6 +65,8 @@ function isNonContentSourceUrl(raw = '') {
   try {
     const url = new URL(String(raw || '').trim());
     const path = decodeURIComponent(url.pathname);
+    // 千问来源卡片的站点图标由图片代理返回，URL 没有图片后缀。
+    if (/(^|\.)zimgs\.cn$/i.test(url.hostname) && /^\/ims\/?$/i.test(path)) return true;
     if (NON_CONTENT_FILE_RE.test(path)) return true;
     if (DOWNLOAD_ENDPOINT_RE.test(path) || DOWNLOAD_QUERY_RE.test(url.search)) return true;
     return DOWNLOAD_HOST_RE.test(url.hostname) && DOWNLOAD_PATH_RE.test(path);

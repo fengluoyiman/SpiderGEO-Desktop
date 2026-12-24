@@ -1,3 +1,5 @@
+import { isValidAnswer } from './monitorMetrics.mjs';
+
 const n = value => Math.max(0, Number(value) || 0);
 
 export function buildSampleMaturity({
@@ -9,12 +11,18 @@ export function buildSampleMaturity({
   extractedCount = 0,
   analysisMeta = {},
 } = {}) {
-  const validAnswers = results.filter(item => item && !item.error && String(item.answer?.text || item.answer || '').trim()).length;
+  const valid = results.filter(isValidAnswer);
+  const validAnswers = valid.length;
+  const recovered = valid.filter(item => item.meta?.recovered).length;
+  const failedAnswers = results.length - validAnswers;
   const plannedAnswers = n(platformCount) * n(questionCount) * Math.max(1, n(rounds));
-  const effectivePlatforms = new Set(results.filter(item => item && !item.error).map(item => item.platform).filter(Boolean)).size;
+  const pendingAnswers = Math.max(0, plannedAnswers - results.length);
+  const effectivePlatforms = new Set(valid.map(item => item.platform).filter(Boolean)).size;
   const dimensions = {
     validAnswers,
     plannedAnswers,
+    failedAnswers,
+    pendingAnswers,
     platformCount: n(platformCount),
     effectivePlatforms,
     questionCount: n(questionCount),
@@ -47,7 +55,8 @@ export function buildSampleMaturity({
     gaps,
     method: [
       `本次计划样本：${platformCount} 个平台 × ${questionCount} 个问题 × ${rounds} 轮 = ${plannedAnswers} 条回答。`,
-      `实际获得 ${validAnswers} 条有效回答，大模型完成 ${extractedCount} 条逐条语义抽取。`,
+      `有效 ${validAnswers} 条，失败 ${failedAnswers} 条，未执行 ${pendingAnswers} 条。大模型完成 ${extractedCount} 条语义抽取。`,
+      ...(recovered ? [`其中 ${recovered} 条通过回读原对话恢复，未重复提问。`] : []),
       `内容结构偏好基于 ${openedSourceCount} 篇实际成功打开的引用文章。`,
       `分析采用逐条语义抽取、跨样本统计、专家研判、引用文章研究四个阶段。`,
     ],

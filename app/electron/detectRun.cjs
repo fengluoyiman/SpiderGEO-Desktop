@@ -27,7 +27,7 @@ const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function runDetection({
   questions = [], ask, signal = { cancelled: false }, onProgress = () => {}, onResult = () => {},
-  beforeAsk = null, minIntervalMs = 0, sleep = defaultSleep, now = () => Date.now(),
+  beforeAsk = null, minIntervalMs = 0, cooldownMs = 0, sleep = defaultSleep, now = () => Date.now(),
 }) {
   if (typeof ask !== 'function') throw new Error('runDetection 需要注入 ask 函数');
   const list = (questions || []).map(q => String(q || '').trim()).filter(Boolean);
@@ -39,11 +39,16 @@ async function runDetection({
   for (let i = 0; i < list.length; i++) {
     if (signal && signal.cancelled) { cancelled = true; onProgress(i, list.length, list[i], 'cancelled'); break; }
     const question = list[i];
-    if (lastStartedAt != null && minIntervalMs > 0) {
-      const waitMs = Math.max(0, Number(minIntervalMs) - (now() - lastStartedAt));
+    if (lastStartedAt != null && (minIntervalMs > 0 || cooldownMs > 0)) {
+      const waitMs = Math.max(0, cooldownMs, Number(minIntervalMs) - (now() - lastStartedAt));
       if (waitMs > 0) {
         onProgress(i, list.length, question, 'cooldown');
-        await sleep(waitMs);
+        // 长冷却期间仍能及时停止。
+        for (let left = waitMs; left > 0 && !signal?.cancelled;) {
+          const ms = sleep === defaultSleep ? Math.min(left, 500) : left;
+          await sleep(ms);
+          left -= ms;
+        }
         if (signal && signal.cancelled) { cancelled = true; onProgress(i, list.length, question, 'cancelled'); break; }
       }
     }

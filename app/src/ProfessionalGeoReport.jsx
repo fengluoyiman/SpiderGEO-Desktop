@@ -17,6 +17,9 @@ function ReportBars({ items = [], valueKey, labelKey, suffix = '' }) {
   const max = Math.max(1, ...items.map(item => Number(item[valueKey]) || 0));
   if (!items.length) return <p className="geo-report-empty">暂无可比较数据。</p>;
   return <div className="geo-report-bars">{items.map(item => {
+    if (item[valueKey] == null) return <div className="geo-report-bar" key={item.platform || item[labelKey]}>
+      <div><span>{item[labelKey]}</span><b>暂无数据</b></div>
+    </div>;
     const value = Number(item[valueKey]) || 0;
     return <div className="geo-report-bar" key={item.platform || item[labelKey]}>
       <div><span>{item[labelKey]}</span><b>{value}{suffix}</b></div>

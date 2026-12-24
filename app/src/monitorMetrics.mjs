@@ -302,9 +302,15 @@ function buildBrandCanonicalizer(validResults = [], targetBrands = [], knownComp
   };
 }
 
+export function isValidAnswer(item) {
+  if (!item || item.error || item.status === 'failed' || item.has_valid_content === false || item.l1?.has_valid_content === false) return false;
+  const answer = typeof item.answer === 'string' ? item.answer : item.answer?.text;
+  return Boolean(answer?.trim() || item.l1?.has_valid_content === true || item.has_valid_content === true);
+}
+
 export function aggregateMonitorMetrics(results = [], targetBrands = [], options = {}) {
   const ownedDomains = (options.ownedDomains || []).map(normalizeDomain).filter(Boolean);
-  const validRaw = results.filter(item => item && !item.error && (text(item.answer).trim() || item.l1?.has_valid_content === true || item.has_valid_content === true) && item.has_valid_content !== false && item.l1?.has_valid_content !== false);
+  const validRaw = results.filter(isValidAnswer);
   const valid = validRaw.map(item => normalizeResult(item, targetBrands, ownedDomains));
   const canonicalizeBrand = buildBrandCanonicalizer(valid, targetBrands, options.competitors);
   const natural = valid.filter(item => item.brandInQuestion === false);
@@ -381,7 +387,7 @@ export function aggregateMonitorMetrics(results = [], targetBrands = [], options
   const targetVoice = [...brandVoice.entries()].filter(([name]) => canonicalTargetNames.has(name)).reduce((sum, [, count]) => sum + count, 0)
     || allTargetMentions;
   const voiceDenominator = totalVoice || allBrandMentions;
-  const targetShareOfVoice = voiceDenominator ? round(targetVoice / voiceDenominator * 100, 2) : 0;
+  const targetShareOfVoice = !valid.length ? null : voiceDenominator ? round(targetVoice / voiceDenominator * 100, 2) : 0;
   const brandMentionRate = rate(valid, item => item.targetMentioned);
   const topRecommendedRate = rate(valid, item => item.targetRecommended || item.targetTopRanked);
   const visibilityInputs = [

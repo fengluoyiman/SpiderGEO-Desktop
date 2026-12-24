@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('geoApi', {
     };
     return ipcRenderer.invoke('llm:chat-stream', { messages, llmId, reqId, temperature, maxTokens }).catch(err => { cleanup(); throw err; });
   },
+  fetchSource: url => ipcRenderer.invoke('source:fetch', url),
+  renderSource: url => ipcRenderer.invoke('source:render', url),
   fetchUrl: (url) => ipcRenderer.invoke('fetch:url', url),
   parseDocx: (buffer) => ipcRenderer.invoke('docx:parse', buffer),
   analyzeComfyWorkflow: (workflow) => ipcRenderer.invoke('comfy:analyze', workflow),
@@ -60,6 +62,7 @@ contextBridge.exposeInMainWorld('geoApi', {
     const cleanup = () => ipcRenderer.removeListener('detect:progress', onEvt);
     return ipcRenderer.invoke('detect:run', { ...options, reqId }).then(r => { cleanup(); return r; }).catch(err => { cleanup(); throw err; });
   },
+  retryProfile: platform => ipcRenderer.invoke('detect:retry-profile', platform),
   detectCancel: () => ipcRenderer.invoke('detect:cancel'),
   detectArchiveList: (options) => ipcRenderer.invoke('detect:archive-list', options),
   detectArchiveSave: (options) => ipcRenderer.invoke('detect:archive-save', options),

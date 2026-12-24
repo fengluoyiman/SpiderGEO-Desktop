@@ -64,8 +64,11 @@ function evaluateSourceUsability(rawHtml = '', visible = '') {
   if (!raw) return { usable: false, reason: '响应为空' };
   if (/^%PDF-\d/i.test(raw)) return { usable: false, reason: '目标为 PDF 二进制文件' };
   const replacementCount = count(raw, /\uFFFD/g);
+  if (/百度百科错误页|(?:您所?访问的|您浏览的|所请求的)页面不存在|页面已被删除|请完成安全验证|请完成人机验证|验证码中间页|百度安全验证/.test(visible.slice(0, 350))) return { usable: false, reason: '命中平台验证或失效中间页' };
+  if (/^此功能需要访问.{0,20}APP/i.test(visible) && !/加入购物车|立即购买|产品参数|商品详情/.test(visible)) return { usable: false, reason: '只显示应用下载提示' };
   if (visible.length < 40) return { usable: false, reason: '页面可见正文不足（可能为动态空壳或拦截页）' };
-  if (visible.length < 280 && INTERSTITIAL_PAGE_RE.test(visible)) return { usable: false, reason: '命中平台验证或失效中间页' };
+  if (/(?:^|\s)(?:页面不存在|找不到该页面|您访问的页面不存在|百度安全验证|页面已删除|404 Not Found|Access Denied)(?:\s|$)/i.test(visible.slice(0, 200))
+    || (visible.length < 600 && INTERSTITIAL_PAGE_RE.test(visible))) return { usable: false, reason: '命中平台验证或失效中间页' };
   if (replacementCount > 10 && replacementCount / Math.max(1, visible.length) > 0.04) {
     return { usable: false, reason: '响应存在编码损坏，已排除结构统计' };
   }
@@ -188,27 +191,55 @@ export function collectOpenableSourceCandidates(results = [], { maxTotal = 20, m
   return output;
 }
 
+// 每次监控独立缓存进行中的请求。空闲槽位立即领取下一篇，不等整批最慢的网页。
+export function createResearchQueue(limit = 4) {
+  const cache = new Map();
+  const pending = [];
+  let active = 0;
+  const schedule = () => {
+    if (!pending.length || active >= limit) return;
+    active++;
+    const { read, resolve, reject } = pending.shift();
+    Promise.resolve().then(read).then(resolve, reject).finally(() => { active--; schedule(); });
+  };
+  return (url, read) => {
+    if (!cache.has(url)) cache.set(url, new Promise((resolve, reject) => {
+      pending.push({ read, resolve, reject });
+      schedule();
+    }));
+    return cache.get(url);
+  };
+}
+
 export async function researchOpenSources(fetchUrl, results = [], options = {}) {
   const candidates = collectOpenableSourceCandidates(results, options);
-  const output = [];
-  const cache = new Map();
-  const load = candidate => {
-    if (!cache.has(candidate.url)) cache.set(candidate.url, fetchUrl(candidate.url));
-    return cache.get(candidate.url);
+  const queue = options.queue || createResearchQueue();
+  const read = async candidate => {
+    let failure = '';
+    try {
+      const html = await fetchUrl(candidate.url);
+      const parsed = analyzeSourceDocument({ ...candidate, html });
+      if (parsed.opened || !options.renderSource || /验证|失效|PDF/.test(parsed.error || '')) return { ...parsed, method: 'http' };
+      failure = parsed.error;
+    } catch (error) {
+      failure = String(error?.message || error).slice(0, 160);
+      if (!options.renderSource || /HTTP (401|403|404|410|429)|非公开地址/.test(failure)) throw error;
+    }
+    try {
+      const html = await options.renderSource(candidate.url);
+      return { ...analyzeSourceDocument({ ...candidate, html }), method: 'browser' };
+    } catch (error) {
+      throw Error(failure + '；渲染重试失败 ' + String(error?.message || error).slice(0, 100));
+    }
   };
-  for (let index = 0; index < candidates.length; index += 4) {
-    const batch = candidates.slice(index, index + 4);
-    const settled = await Promise.all(batch.map(async candidate => {
-      try {
-        const html = await load(candidate);
-        return analyzeSourceDocument({ ...candidate, html });
-      } catch (error) {
-        return { ...analyzeSourceDocument(candidate), error: String(error?.message || error).slice(0, 200) };
-      }
-    }));
-    output.push(...settled);
-  }
-  return output;
+  return Promise.all(candidates.map(async candidate => {
+    try {
+      const parsed = await queue(candidate.url, () => read(candidate));
+      return { ...parsed, ...candidate };
+    } catch (error) {
+      return { ...analyzeSourceDocument(candidate), error: String(error?.message || error).slice(0, 200) };
+    }
+  }));
 }
 
 export function aggregatePlatformContentPreferences(sourceResearch = [], platformLabels = {}) {

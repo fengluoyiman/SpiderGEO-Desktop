@@ -288,6 +288,7 @@ function createChatAdapter(config = {}) {
        * 返回 true 表示页面当前被登录/扫码弹层阻塞，必须人工登录。
        */
       async loginWall() {
+        if (platform === 'deepseek' && /\/sign_in(?:[/?#]|$)/i.test(page.url?.() || '')) return true;
         if (!loginWallRe && !loginIndicatorRe) return false;
         return page.evaluate(({ wallSource, indicatorSource, indicatorSelectors }) => {
           const wallRe = wallSource ? new RegExp(wallSource, 'i') : null;
@@ -403,14 +404,7 @@ function createChatAdapter(config = {}) {
           }, prefix).catch(() => null);
           return res?.hasPendingInput === true;
         };
-        if (!sent) {
-          await page.keyboard.press('Enter');
-          await new Promise(resolve => setTimeout(resolve, 180));
-          if (await checkPendingInput()) await page.keyboard.press('Enter').catch(() => {});
-        } else {
-          await new Promise(resolve => setTimeout(resolve, 180));
-          if (await checkPendingInput()) await page.keyboard.press('Enter').catch(() => {});
-        }
+        await require('./submitGuard.cjs').finishSubmission({ page, adapter: this, sent, pending: checkPendingInput });
         /* 部分平台允许匿名输入，点击发送后才弹出登录框：此时问题没有真正发出。 */
         await new Promise(resolve => setTimeout(resolve, 500));
         if (await this.loginWall()) {
@@ -479,7 +473,9 @@ function createChatAdapter(config = {}) {
             '[class*="LandingChatGuide" i]',
             '[class*="landing-guide" i]',
             '[class*="welcome-card" i]',
-            '[class*="skeleton" i]',
+            // 元宝加载完成后仍在 html 保留 yb-layout__content-skeleton--sayhi-empty。
+            // 仅排除局部骨架屏，不能因此忽略整份文档下的真实回答。
+            ':not(html):not(body)[class*="skeleton" i]',
             '[data-landing-chat-guide-skeleton]',
             '[data-cp*="HomePage" i]',
           ].join(', ');

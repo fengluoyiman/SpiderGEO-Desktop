@@ -30,3 +30,12 @@ app/.env*
 .envrc
 .npmrc
 *.local.*
+*.p8
+*.cer
+*.crt
+*.keychain*
+*.mobileprovision
+*.provisionprofile
+*.jks
+/app/dist-package/
+/app/release-test/

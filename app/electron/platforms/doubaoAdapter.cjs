@@ -234,14 +234,7 @@ function createDoubaoAdapter({ page }) {
         }, prefix).catch(() => null);
         return res?.hasPendingInput === true;
       };
-      if (!sent) {
-        await page.keyboard.press('Enter');
-        await new Promise(resolve => setTimeout(resolve, 300));
-        if (await checkPendingInput()) await page.keyboard.press('Enter').catch(() => {});
-      } else {
-        await new Promise(resolve => setTimeout(resolve, 180));
-        if (await checkPendingInput()) await page.keyboard.press('Enter').catch(() => {});
-      }
+      await require('./submitGuard.cjs').finishSubmission({ page, adapter: this, sent, pending: checkPendingInput });
       return {
         inputSelector: selector,
         sendSelector,

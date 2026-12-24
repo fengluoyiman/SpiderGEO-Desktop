@@ -1,0 +1,77 @@
+name: Desktop packages
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/macos-release-*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: win
+          - os: macos-latest
+            target: mac
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test source and browser integration
+        shell: bash
+        run: |
+          npm ci --no-fund --no-audit
+          npm test
+          npm run test:browser
+          npm run build
+          npm run selftest
+      - name: Package without developer credentials
+        run: npm run dist:${{ matrix.target }}:unsigned
+      - name: Mount DMG and test the universal app
+        if: matrix.target == 'mac'
+        shell: bash
+        run: |
+          mount="$(mktemp -d "$RUNNER_TEMP/SpiderGEO.XXXXXX")"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" release-test/SpiderGEO-*-universal.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          bundle="$mount/SpiderGEO.app"
+          uname -m
+          lipo -archs "$bundle/Contents/MacOS/SpiderGEO"
+          lipo -verify_arch x86_64 arm64 "$bundle/Contents/MacOS/SpiderGEO"
+          codesign --verify --deep --strict "$bundle"
+          node scripts/checkArchive.cjs "$bundle/Contents/Resources/app.asar"
+          npm run selftest -- "$bundle"
+      - name: Install and test Windows x64
+        if: matrix.target == 'win'
+        shell: pwsh
+        run: |
+          $file = Get-Item release-test/SpiderGEO-Setup-*-x64.exe
+          $dir = Join-Path $env:RUNNER_TEMP SpiderGEO
+          $proc = Start-Process -FilePath $file.FullName -ArgumentList "/S /D=$dir" -WindowStyle Hidden -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Installer failed ($($proc.ExitCode))" }
+          node scripts/checkArchive.cjs "$dir/resources/app.asar"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run selftest -- "$dir/SpiderGEO.exe"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: SpiderGEO-${{ matrix.target }}-verified
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            app/release-test/SpiderGEO-Setup-*-x64.exe
+            app/release-test/SpiderGEO-Setup-*-x64.exe.sha256
+            app/release-test/SpiderGEO-*-universal.dmg
+            app/release-test/SpiderGEO-*-universal.dmg.sha256

@@ -1,3 +1,4 @@
+import { localFileUrl } from './localFileUrl.mjs';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow, Background, Controls, MiniMap,
@@ -795,7 +796,7 @@ function AppInner() {
       }
       const screenshots = results.filter(x => x.evidence?.answerScreenshotPath || x.screenshotPath).map(x => {
         const p = x.evidence?.answerScreenshotPath || x.screenshotPath;
-        return { path: p, url: 'file:///' + p.replace(/\\/g, '/') };
+        return { path: p, url: localFileUrl(p) };
       });
       const report = buildDetectReport({
         platform: platformLabel, brandName, brandKeywords, competitors,

@@ -55,6 +55,7 @@ function buildNetworkLayer({
     const resourceType = text(response?.request?.()?.resourceType?.()).toLowerCase();
     const headers = response?.headers?.() || {};
     const contentType = text(headers['content-type'] || headers['Content-Type']).toLowerCase();
+    if (/^(?:document|image|stylesheet|font|script|media)$/.test(resourceType) || /text\/html|javascript|text\/css/.test(contentType)) return false;
     return resourceType === 'xhr' || resourceType === 'fetch' || STRUCTURED_CONTENT_RE.test(contentType) || /api|conversation|message|stream|chat|search|completion/i.test(url);
   };
 
@@ -340,6 +341,7 @@ function buildNetworkLayer({
         const timeout = new Promise(resolve => setTimeout(() => resolve({ ...extractNetworkResult(records), timedOut: true, pending: pending.size, sawCandidate }), timeoutMs));
         return Promise.race([completion, timeout]);
       },
+      recordCount() { return records.length; },
       snapshot() { return extractNetworkResult(records); },
       records() { return records.map(record => ({ ...record })); },
       resolveCitationUrls: items => resolveCitationUrls(page, items),
@@ -351,20 +353,7 @@ function buildNetworkLayer({
   }
 
   async function resolveCitationUrls(page, items = [], { max = 50 } = {}) {
-    if (!page?.request?.get) return items;
-    const output = [];
-    for (const item of items.slice(0, max)) {
-      const originalUrl = normalizeUrl(item.url);
-      if (!originalUrl) continue;
-      try {
-        const response = await page.request.get(originalUrl, { maxRedirects: 5, timeout: 10000, failOnStatusCode: false });
-        const finalUrl = normalizeUrl(response.url()) || originalUrl;
-        output.push({ ...item, url: finalUrl, originalUrl, redirectResolved: finalUrl !== originalUrl, context: { ...(item.context || {}), status: response.status() } });
-      } catch {
-        output.push({ ...item, url: originalUrl, originalUrl, redirectResolved: false, unverified: true });
-      }
-    }
-    return output;
+    return require('./citationResolver.cjs').resolveLinks(page, items, normalizeUrl, max);
   }
 
   return { extractNetworkResult, parseSseRecords, parsePayload, normalizeUrl, isExternalUrl, createCapture, resolveCitationUrls };

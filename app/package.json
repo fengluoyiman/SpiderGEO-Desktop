@@ -1,6 +1,6 @@
 {
   "name": "spider-geo",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "license": "GPL-3.0-only",
   "description": "蜘蛛GEO — 品牌内容生产工具",
   "main": "electron/main.js",
@@ -11,8 +11,12 @@
     "selftest": "node scripts/selftest.cjs",
     "test": "node --test test/*.test.mjs",
     "test:browser": "node --test --test-concurrency=1 test/*.browser.mjs",
-    "pack": "electron-builder --dir",
-    "dist": "electron-builder --win nsis --x64 --publish never"
+    "pack": "node scripts/packageDesktop.cjs dir",
+    "dist": "node scripts/packageDesktop.cjs signed",
+    "dist:win": "node scripts/packageDesktop.cjs signed win x64",
+    "dist:mac": "node scripts/packageDesktop.cjs signed mac universal",
+    "dist:win:unsigned": "node scripts/packageDesktop.cjs unsigned win x64",
+    "dist:mac:unsigned": "node scripts/packageDesktop.cjs unsigned mac universal"
   },
   "dependencies": {
     "@xyflow/react": "^12.3.0",
@@ -43,13 +47,29 @@
       }
     ],
     "files": [
-      "electron/**",
-      "dist/**",
-      "package.json"
+      "electron/**/*.js",
+      "electron/**/*.cjs",
+      "!electron/probe*.cjs",
+      "!electron/verifyPlatforms.cjs",
+      "!electron/detectCli.cjs",
+      "package.json",
+      {
+        "from": "dist-package",
+        "to": "dist",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "win": {
       "target": "nsis",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": true,
+      "signtoolOptions": {
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com",
+        "signingHashAlgorithms": [
+          "sha256"
+        ]
+      }
     },
     "nsis": {
       "oneClick": false,
@@ -57,6 +77,23 @@
       "allowToChangeInstallationDirectory": true,
       "runAfterFinish": false,
       "artifactName": "SpiderGEO-Setup-${version}-${arch}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "type": "distribution",
+      "target": [
+        "dmg"
+      ],
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "notarize": true,
+      "artifactName": "SpiderGEO-${version}-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "SpiderGEO ${version}",
+      "artifactName": "SpiderGEO-${version}-${arch}.${ext}",
+      "sign": true
     }
   },
   "repository": {

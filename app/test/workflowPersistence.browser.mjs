@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { resolveBrowserExecutable } from '../electron/platformPaths.cjs';
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 import { defaultStore } from '../src/seed.js';
@@ -10,10 +10,7 @@ test('切换品牌和画布时保存编辑、撤销与异步结果，知识库�
   let browser;
   try {
     await server.listen();
-    const executablePath = [
-      process.env.SPIDER_TEST_BROWSER, 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-      'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-    ].find(p => p && existsSync(p));
+    const executablePath = process.env.SPIDER_TEST_BROWSER || resolveBrowserExecutable({ browser: 'chrome' })?.executablePath;
     browser = await chromium.launch({ headless: true, executablePath });
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
     page.setDefaultTimeout(8000);

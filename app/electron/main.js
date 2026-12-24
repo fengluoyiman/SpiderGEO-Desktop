@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, net, shell, safeStorage, clipboard, nativeImage, dialog } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, net, shell, safeStorage, clipboard, nativeImage, dialog } = require('electron');
 const { capturePage } = require('./capture.cjs');
 const fs = require('fs');
 const path = require('path');
@@ -28,12 +28,14 @@ function parseReferenceAnalysis(raw) {
 const IS_SELFTEST = process.argv.includes('--selftest');
 const selftest = IS_SELFTEST ? startSelftest(app) : null;
 
-/* 数据目录：默认 Roaming 路径在本机会被安全组件加 DENY ACL 锁写，迁至 Local 下的独立目录 */
-if (!IS_SELFTEST) app.setPath('userData', path.join(app.getPath('home'), 'AppData', 'Local', 'spider-geo'));
+const { getAppDataDir, toFileUrl } = require('./platformPaths.cjs');
+if (!IS_SELFTEST) {
+  const dir = getAppDataDir({ homeDir: app.getPath('home') });
+  fs.mkdirSync(dir, { recursive: true });
+  app.setPath('userData', dir);
+}
 
-/* ── 密钥加密存取（Windows DPAPI）：
-      本机安全组件检测到明文 API key 落盘会立刻对文件加 DENY 锁，导致应用无法再保存任何数据。
-      因此 key 只以 safeStorage 密文（base64）落盘，明文永不写文件。 ── */
+// safeStorage 使用系统密钥存储。不同系统的密文不能直接互换。
 function encKey(plain) {
   if (!plain) return '';
   try {
@@ -245,6 +247,10 @@ ipcMain.handle('llm:chat-stream', async (e, { messages, temperature, maxTokens, 
   return true;
 });
 
+const { fetchSource, renderSource } = require('./sourceReader.cjs');
+ipcMain.handle('source:fetch', (_e, url) => fetchSource(url));
+ipcMain.handle('source:render', (_e, url) => renderSource(url));
+
 ipcMain.handle('fetch:url', async (_e, url) => {
   const u = String(url || '').trim();
   if (!/^https?:\/\//i.test(u)) throw new Error('无效链接，需以 http(s):// 开头');
@@ -415,7 +421,7 @@ ipcMain.handle('image:generate', async (_e, options) => {
       const bytes = Buffer.from(await response.arrayBuffer());
       const type = output.type === 'video' ? 'video/mp4' : (response.headers.get('content-type') || 'image/png');
       const filePath = await saveImageBytes(options.brandDir, `${options.name || 'ComfyUI输出'}-${results.length + 1}`, bytes, type);
-      results.push({ path: filePath, url: `file:///${filePath.replace(/\\/g, '/')}`, type: output.type });
+      results.push({ path: filePath, url: toFileUrl(filePath), type: output.type });
     }
     if (!results.length) throw new Error('ComfyUI 未返回可下载输出');
     return results;
@@ -469,11 +475,64 @@ ipcMain.handle('image:generate', async (_e, options) => {
     }
     if (!bytes?.length || bytes.length > 20 * 1024 * 1024) throw new Error('图片为空或超过 20MB 限制');
     const filePath = await saveImageBytes(options.brandDir, `${options.name || '生成图片'}-${i + 1}`, bytes, type);
-    results.push({ path: filePath, url: `file:///${filePath.replace(/\\/g, '/')}` });
+    results.push({ path: filePath, url: toFileUrl(filePath) });
   }
   return results;
 });
 
+function installMacAppMenu() {
+  if (process.platform !== 'darwin' || IS_SELFTEST) return;
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {
+      label: app.name || '蜘蛛GEO',
+      submenu: [
+        { role: 'about', label: '关于蜘蛛GEO' },
+        { type: 'separator' },
+        { role: 'hide', label: '隐藏蜘蛛GEO' },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '全部显示' },
+        { type: 'separator' },
+        { role: 'quit', label: '退出蜘蛛GEO' },
+      ],
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '复制' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'selectAll', label: '全选' },
+      ],
+    },
+    {
+      label: '视图',
+      submenu: [
+        { role: 'resetZoom', label: '实际大小' },
+        { role: 'zoomIn', label: '放大' },
+        { role: 'zoomOut', label: '缩小' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: '切换全屏' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'zoom', label: '缩放' },
+        { type: 'separator' },
+        { role: 'close', label: '关闭窗口' },
+      ],
+    },
+  ]));
+}
+
+let isQuitting = false;
+app.on('before-quit', () => { isQuitting = true; });
+
+let mainWindow;
 /* ── 窗口 ── */
 function createWindow() {
   const win = new BrowserWindow({
@@ -490,7 +549,9 @@ function createWindow() {
       sandbox: true,
     },
   });
-  win.setMenuBarVisibility(false);
+  mainWindow = win;
+  win.once('closed', () => { mainWindow = null; });
+  if (process.platform !== 'darwin') win.setMenuBarVisibility(false);
   if (!IS_SELFTEST) {
     let ready = false, saving = false, closed = false;
     const contents = win.webContents;
@@ -501,9 +562,10 @@ function createWindow() {
       if (!ok && dialog.showMessageBoxSync(win, {
         type: 'warning', message: '保存失败，退出会丢失尚未保存的修改。',
         buttons: ['返回应用', '仍然退出'], defaultId: 0, cancelId: 0,
-      }) !== 1) return;
+      }) !== 1) { isQuitting = false; return; }
       closed = true;
-      win.close();
+      if (isQuitting && process.platform === 'darwin') app.quit();
+      else win.close();
     });
     contents.on('did-start-loading', () => { ready = false; });
     win.on('close', event => {
@@ -584,8 +646,9 @@ if (IS_SELFTEST) {
   });
 } else {
   app.whenReady().then(() => {
+    installMacAppMenu();
     createWindow();
-    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+    app.on('activate', () => { if (!mainWindow) createWindow(); });
   });
 }
 

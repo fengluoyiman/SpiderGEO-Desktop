@@ -1,3 +1,4 @@
+import { localFileUrl } from './localFileUrl.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { aggregateMonitorMetrics, aggregatePlatformMetrics, buildMonitorTrend } from './monitorMetrics.mjs';
 import { buildL2Prompt, buildL3Prompt, MONITOR_PROMPT_VERSION } from './monitorPrompts.mjs';
@@ -6,7 +7,7 @@ import { buildProfessionalGeoReportData, buildProfessionalGeoReportHtml, buildPr
 import { auditOwnedDomains } from './geoTechnicalAudit.mjs';
 import { describeMonitorSource, sanitizeMonitorResults, sanitizeMonitorSources } from './monitorSources.mjs';
 import ProfessionalGeoReport from './ProfessionalGeoReport.jsx';
-import { aggregatePlatformContentPreferences, buildContentIntelligencePrompt, normalizeContentIntelligence, researchOpenSources } from './contentIntelligence.mjs';
+import { aggregatePlatformContentPreferences, buildContentIntelligencePrompt, normalizeContentIntelligence, createResearchQueue, researchOpenSources } from './contentIntelligence.mjs';
 import { buildSampleMaturity } from './sampleMaturity.mjs';
 import { classifyQuestionIntent } from './reportIntent.mjs';
 import { readUploadText } from './importText.mjs';
@@ -39,6 +40,8 @@ const LOGIN_BUTTON_LABELS = {
   connected: '已登录', required: '登录', closed: '重试登录', error: '重试登录',
 };
 const PROGRESS_LABELS = {
+  batch: '准备下一批',
+  recovery: '重开网页，补测本批失败项',
   login: '检查登录状态',
   'browser-window': '准备后台浏览器',
   'conversation-ready': '输入框已就绪',
@@ -125,7 +128,8 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
   const [platforms, setPlatforms] = useState(DEFAULT_PLATFORMS);
   const [platformLoginStates, setPlatformLoginStates] = useState({});
   const [platform, setPlatform] = useState('all');
-  const [rounds, setRounds] = useState(10);
+  const [rounds, setRounds] = useState(3);
+  const [runIssues, setRunIssues] = useState([]);
   const [platformConcurrency, setPlatformConcurrency] = useState(3);
   const [evidenceMode, setEvidenceMode] = useState('viewport');
   const [minimizeBrowser, setMinimizeBrowser] = useState(true);
@@ -138,6 +142,7 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisStage, setAnalysisStage] = useState('');
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [waiting, setWaiting] = useState({});
   const [progress, setProgress] = useState(null);
   const [results, setResults] = useState([]);
   const [analysis, setAnalysis] = useState(null);
@@ -160,7 +165,6 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
   const ownedDomains = useMemo(() => parseLines(ownedDomainsText), [ownedDomainsText]);
   const knownCompetitors = useMemo(() => parseLines(competitorsText), [competitorsText]);
   const targetBrands = useMemo(() => [{ name: brand?.name || aliases[0] || '目标品牌', aliases: aliases.length ? aliases : [brand?.name].filter(Boolean), domains: ownedDomains }], [aliases, brand?.name, ownedDomains]);
-  const valid = results.filter(item => !item.error && answerText(item).trim());
   const stats = useMemo(() => aggregateMonitorMetrics(results, targetBrands, { ownedDomains, competitors: knownCompetitors }), [results, targetBrands, ownedDomains, knownCompetitors]);
   const platformMetrics = useMemo(() => {
     const calculated = aggregatePlatformMetrics(results, targetBrands, { ownedDomains, competitors: knownCompetitors, platformLabels });
@@ -213,6 +217,7 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
 
   const applyArchive = archive => {
     if (!archive) return;
+    setRunIssues([]);
     configDirtyRef.current = false;
     const config = archive.config || {};
     setQuestionsText(config.questionsText || (config.questions || []).join('\n'));
@@ -347,7 +352,16 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
   };
 
   const handleDetectProgress = value => {
-    setProgress(value);
+    if (value.stage === 'human-wait' || value.stage === 'human-done') {
+      setWaiting(current => {
+        const next = { ...current };
+        if (value.message) next[value.platform] = value;
+        else delete next[value.platform];
+        return next;
+      });
+      return;
+    }
+    setProgress(value.batch ? { ...value, platformLabel: `${value.platformLabel} · 第 ${value.batch}/${value.batches} 批` } : value);
     if (value.stage === 'login' && value.platform) {
       setPlatformLoginState(value.platform, value.loggedIn ? 'connected' : 'required');
     }
@@ -357,9 +371,22 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
     if (value.stage === 'result' && value.result && liveRunRef.current.active) {
       const incoming = sanitizeMonitorResults([{ ...value.result, platform: value.result.platform || value.platform }]);
       incoming.forEach(liveRunRef.current.merger.append);
+      const live = liveRunRef.current;
+      if (api.fetchUrl && incoming.some(item => item.citations?.items?.length) && live.prefetched < 20) {
+        const count = live.perPlatform.get(value.platform) || 0;
+        if (count < 5) {
+          const remaining = Math.min(5 - count, 20 - live.prefetched);
+          const added = Math.min(remaining, incoming[0]?.citations?.items?.length || 0);
+          live.prefetched += added;
+          live.perPlatform.set(value.platform, count + added);
+          void researchOpenSources(api.fetchSource || api.fetchUrl, incoming, {
+            maxTotal: remaining, renderSource: api.renderSource, queue: live.queue,
+          }).catch(() => {});
+        }
+      }
       liveRunRef.current.received += incoming.length;
       setResults([...liveRunRef.current.items]);
-      if (liveRunRef.current.received - liveRunRef.current.savedCount >= 5) {
+      if (liveRunRef.current.received > liveRunRef.current.savedCount) {
         if (!liveRunRef.current.saving) liveRunRef.current.pendingSave = flushIncrementalArchive();
       }
     }
@@ -369,7 +396,7 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
     let active = true;
     const paths = results.map(item => item.evidence?.answerScreenshotPath).filter(Boolean);
     Promise.all(paths.map(async filePath => {
-      if (!api.readImageDataUrl) return [filePath, `file:///${String(filePath).replace(/\\/g, '/')}`];
+      if (!api.readImageDataUrl) return [filePath, localFileUrl(filePath)];
       try { return [filePath, await api.readImageDataUrl(filePath)]; } catch { return [filePath, '']; }
     })).then(entries => { if (active) setImageData(Object.fromEntries(entries)); });
     return () => { active = false; };
@@ -390,9 +417,8 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
       editConfig(setIndustryContextText, preset.industryContext);
     }
     if (preset.questions.length >= 20) {
-      if (rounds > 1) editConfig(setRounds, 1);
       if (evidenceMode === 'full') editConfig(setEvidenceMode, 'viewport');
-      toast(`已载入测试题库「${preset.label}」（共 ${preset.questions.length} 题），已自动切换为每题 1 轮 + 轻量留存以提升大题库效率`);
+      toast(`已载入测试题库「${preset.label}」，每批 10 题，每题 ${rounds} 轮`);
     } else {
       toast(`已载入测试题库「${preset.label}」（共 ${preset.questions.length} 题）`);
     }
@@ -421,10 +447,8 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
       }
       if (!imported.length) throw new Error('文件中没有识别到可发送的问题');
       editConfig(setQuestionsText, imported.join('\n'));
-      const effectiveRounds = imported.length >= 20 && rounds > 1 ? 1 : rounds;
-      if (effectiveRounds !== rounds) editConfig(setRounds, effectiveRounds);
-      toast(`已${organizedByAi ? '由 AI 整理' : '整理'} ${imported.length} 个问题${effectiveRounds !== rounds ? '（大题库自动设为 1 轮）' : ''}，开始发送…`);
-      await run(imported, { roundsOverride: effectiveRounds });
+      toast(`已${organizedByAi ? '由 AI 整理' : '整理'} ${imported.length} 个问题，每题 ${rounds} 轮，开始发送…`);
+      await run(imported);
     } catch (error) {
       toast('问题文件处理失败：' + String(error?.message || error).slice(0, 180));
     } finally {
@@ -432,7 +456,7 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
     }
   };
 
-  const analyzeResults = async (items, { reuseExisting = true } = {}) => {
+  const analyzeResults = async (items, { reuseExisting = true, queue, audit } = {}) => {
     if (!items.length) return null;
     const analysisStartedAt = Date.now();
     setAnalyzing(true);
@@ -443,8 +467,8 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
     try {
       /* 网络抓取（官网技术检查 + 引用网页正文结构采集）与批量 L1 语义抽取同步并行启动 */
       const prefetchResearchPromise = Promise.all([
-        api.fetchUrl && ownedDomains.length ? auditOwnedDomains(api.fetchUrl, ownedDomains) : [],
-        api.fetchUrl ? researchOpenSources(api.fetchUrl, items, { maxTotal: 20, maxPerPlatform: 5 }) : [],
+        audit || (api.fetchUrl && ownedDomains.length ? auditOwnedDomains(api.fetchUrl, ownedDomains) : []),
+        api.fetchUrl ? researchOpenSources(api.fetchSource || api.fetchUrl, items, { maxTotal: 20, maxPerPlatform: 5, renderSource: api.renderSource, queue }) : [],
       ]);
       const batchResult = await runBatchL1Extraction({
         items,
@@ -471,7 +495,11 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
       batchResult.items.forEach((enriched, idx) => { items[idx] = enriched; });
       extractedCount = batchResult.extractedCount;
       if (batchResult.fatalError) modelError = batchResult.fatalError;
-      const nextStats = aggregateMonitorMetrics(items, targetBrands, { ownedDomains, competitors: knownCompetitors });
+      const nextStats = {
+        ...aggregateMonitorMetrics(items, targetBrands, { ownedDomains, competitors: knownCompetitors }),
+        planned_samples: plannedTotal,
+        pending_samples: Math.max(0, plannedTotal - items.length),
+      };
       const nextPlatformMetrics = aggregatePlatformMetrics(items, targetBrands, { ownedDomains, competitors: knownCompetitors, platformLabels });
       const nextClusterMetrics = aggregateClusterMetrics(items, targetBrands, { ownedDomains, competitors: knownCompetitors });
       const opportunities = items.filter(item => {
@@ -601,6 +629,8 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
       : selectedPlatformItems.map(item => item.name);
     if (isResume && !targetPlatformNames.length) return toast('当前没有需要补采或重试的问题');
 
+    setWaiting({});
+    setRunIssues([]);
     const runStartedAt = Date.now();
     configDirtyRef.current = true;
     const baseResults = isResume ? [...results] : [];
@@ -608,6 +638,8 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
     const merger = createMonitorMerger(baseResults);
     liveRunRef.current = {
       active: true,
+      queue: createResearchQueue(), perPlatform: new Map(), prefetched: 0,
+      audit: api.fetchUrl && ownedDomains.length ? auditOwnedDomains(api.fetchUrl, ownedDomains).catch(() => []) : null,
       archiveId: existingArchive?.id || '',
       createdAt: existingArchive?.createdAt || '',
       merger, items: merger.items, received: 0, savedCount: 0,
@@ -639,7 +671,9 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
           evidenceMode,
         }, { onProgress: handleDetectProgress });
         collected.push(...sanitizeMonitorResults(output.results || []));
+        if (output.error) platformIssues.push(output.error);
         for (const item of output.platforms || []) {
+          if (item.requiresHuman && !item.error) platformIssues.push((item.displayName || item.platform) + ' 需要人工处理');
           if (item.error) platformIssues.push(`${item.displayName || platformLabels[item.platform] || item.platform}：${item.error}`);
         }
         cancelled = output.cancelled === true;
@@ -659,19 +693,22 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
             onProgress: value => handleDetectProgress({ ...value, platform: platformItem.name, platformLabel: platformItem.displayName }),
           });
           collected.push(...sanitizeMonitorResults(output.results || []).map(item => ({ ...item, platform: item.platform || platformItem.name })));
-          if (output.requiresHuman || output.blocked) platformIssues.push(`${platformItem.displayName}需要登录或安全验证`);
+          if (output.error) platformIssues.push(`${platformItem.displayName} · ${output.error}`);
+          else if (output.requiresHuman || output.blocked) platformIssues.push(`${platformItem.displayName}需要登录或安全验证`);
           if (output.cancelled) cancelled = true;
         } catch (error) {
           platformIssues.push(`${platformItem.displayName}：${String(error?.message || error).slice(0, 80)}`);
         }
       }
-      liveRunRef.current.active = false;
       await liveRunRef.current.pendingSave;
+      if (liveRunRef.current.savedCount < liveRunRef.current.received) await flushIncrementalArchive();
+      liveRunRef.current.active = false;
+      setRunIssues(platformIssues);
       const mergedFromLive = mergeMonitorResults(baseResults, collected);
       const next = sanitizeMonitorResults(mergedFromLive.length >= liveRunRef.current.items.length ? mergedFromLive : liveRunRef.current.items);
       const collectionDurationMs = Date.now() - runStartedAt;
       setResults(next);
-      const analysisResult = await analyzeResults(next, { reuseExisting: true });
+      const analysisResult = await analyzeResults(next, { reuseExisting: true, queue: liveRunRef.current.queue, audit: liveRunRef.current.audit });
       const nextAnalysis = analysisResult ? {
         ...analysisResult,
         analysisMeta: {
@@ -690,11 +727,12 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
       }
       if (saved) { setArchives(saved.archives || []); setActiveArchiveId(saved.archive?.id || ''); }
       if (cancelled) toast('监控已停止，已保留并存档全部已完成样本，可随时点击「断点续跑」补采剩余问题');
-      else if (platformIssues.length) toast(`综合诊断已完成，部分平台需处理：${platformIssues.join('；')}`);
+      else if (platformIssues.length) toast(`部分平台暂停，已保留采集记录。${platformIssues.join('；')}`);
+      else if (next.some(item => item.error)) toast('仍有未取得有效回答的样本，已按实际结果生成阶段报告');
       else if (nextAnalysis?.modelError) toast(`采集已完成；大模型分析未完成：${nextAnalysis.modelError}`);
       else toast(`${platformLabel}${isResume ? '断点续跑' : '采集'}、GEO 分析与专业报告已完成`);
     } catch (error) { toast('监控失败：' + String(error?.message || error).slice(0, 160)); }
-    finally { liveRunRef.current.active = false; setRunning(false); setCancelling(false); setProgress(null); }
+    finally { liveRunRef.current.active = false; liveRunRef.current.queue = null; liveRunRef.current.audit = null; setRunning(false); setCancelling(false); setProgress(null); }
   };
 
   const resumeRun = async mode => {
@@ -744,7 +782,7 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
     const archive = archives.find(item => item.id === id);
     if (archive) applyArchive(archive);
   };
-  const newDetection = () => { configDirtyRef.current = true; setActiveArchiveId(''); setResults([]); setAnalysis(null); setProgress(null); setActiveTab('overview'); setConfigExpanded(true); toast('已切换到新检测，历史存档仍保留'); };
+  const newDetection = () => { configDirtyRef.current = true; setRunIssues([]); setActiveArchiveId(''); setResults([]); setAnalysis(null); setProgress(null); setActiveTab('overview'); setConfigExpanded(true); toast('已切换到新检测，历史存档仍保留'); };
   const changeTab = id => {
     setActiveTab(id);
     if (id === 'report') setConfigExpanded(false);
@@ -788,7 +826,7 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
       <div className="monitor-body">
         <section className={`monitor-config ${configExpanded ? 'is-expanded' : 'is-collapsed'}`} aria-label="监控配置">
           <div className="geo-config-toolbar">
-            <div><strong>监控配置</strong><span>{configExpanded ? '配置检测平台、品牌和问题清单' : `${platformLabel} · ${questions.length} 个问题 · ${rounds} 次重复`}</span></div>
+            <div><strong>监控配置</strong><span>{configExpanded ? '每批 10 题，自动保存并补测一次。登录或验证超时只暂停对应平台。' : `${platformLabel} · ${questions.length} 个问题 · ${rounds} 次重复`}</span></div>
             <button type="button" className="monitor-button secondary geo-config-toggle" onClick={() => setConfigExpanded(value => !value)} aria-expanded={configExpanded} aria-controls="geo-monitor-config-fields">{configExpanded ? '收起配置' : '展开配置'}</button>
           </div>
           <section className="geo-login-strip" aria-labelledby="geo-login-title">
@@ -816,12 +854,21 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
             <div className="monitor-field"><label htmlFor="monitor-competitors">已知竞品（可选）</label><input id="monitor-competitors" value={competitorsText} onChange={event => editConfig(setCompetitorsText, event.target.value)} placeholder="模型也会自动识别" /></div>
             <div className="monitor-field"><label htmlFor="monitor-industry-context">行业 / 地域场景</label><input id="monitor-industry-context" value={industryContextText} onChange={event => editConfig(setIndustryContextText, event.target.value)} placeholder="如：户外装备、雨天徒步" /></div>
             <div className="monitor-field"><label htmlFor="monitor-intent">默认问题意图（自动识别优先）</label><div className="monitor-select"><select id="monitor-intent" value={intentText} onChange={event => editConfig(setIntentText, event.target.value)}><option value="category_awareness">品类认知</option><option value="scenario_recommendation">场景推荐</option><option value="brand_reputation">品牌口碑 / 靠谱度</option><option value="brand_direct">品牌直达</option><option value="comparison">对比决策</option></select></div></div>
-            <div className="monitor-field compact"><label htmlFor="monitor-rounds">重复次数</label><input id="monitor-rounds" type="number" min="1" max="20" value={rounds} onChange={event => editConfig(setRounds, Math.max(1, Math.min(20, Math.floor(Number(event.target.value)) || 1)))} /></div>
+            <div className="monitor-field compact"><label htmlFor="monitor-rounds">重复次数</label><input id="monitor-rounds" type="number" min="1" max="20" disabled={running || questionImporting} value={rounds} onChange={event => editConfig(setRounds, Math.max(1, Math.min(20, Math.floor(Number(event.target.value)) || 1)))} /></div>
             <div className="monitor-field compact"><label htmlFor="monitor-concurrency">并发平台数</label><div className="monitor-select"><select id="monitor-concurrency" value={platformConcurrency} onChange={event => editConfig(setPlatformConcurrency, Math.max(1, Math.min(5, Number(event.target.value) || 3)))} disabled={running}><option value={1}>1 路（低占用）</option><option value={2}>2 路（稳健）</option><option value={3}>3 路（推荐）</option><option value={4}>4 路（高速）</option><option value={5}>5 路（全平台并发）</option></select></div></div>
             <div className="monitor-field"><label htmlFor="monitor-evidence-mode">证据留存模式</label><div className="monitor-select"><select id="monitor-evidence-mode" value={evidenceMode} onChange={event => editConfig(setEvidenceMode, event.target.value)} disabled={running}><option value="viewport">轻量视口截图（推荐·速度快）</option><option value="none">极速纯文本（大题库推荐）</option><option value="full">完整长图与源码（审计留证）</option></select></div></div>
             <label className="monitor-toggle"><input type="checkbox" checked={minimizeBrowser} onChange={event => editConfig(setMinimizeBrowser, event.target.checked)} disabled={running} /><span>最小化浏览器</span></label>
           </div>
           <div className="monitor-question-layout"><div className="monitor-field monitor-question-field"><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}><label htmlFor="monitor-questions">专业问题清单{questions.length > 0 ? `（已识别 ${questions.length} 题 · 预计 ${plannedTotal} 次提问）` : ''}</label>{questionPresets.length > 0 && <div className="monitor-select" style={{ minWidth: 220, maxWidth: 300 }}><select aria-label="载入测试题库" defaultValue="" disabled={running || analyzing || questionImporting} onChange={applyQuestionPreset}><option value="">载入测试题库…</option>{questionPresets.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></div>}</div><textarea id="monitor-questions" rows={4} value={questionsText} onChange={event => editConfig(setQuestionsText, event.target.value)} placeholder="每行输入一个问题，也可以从文件导入" /></div><div className="monitor-run-actions"><label className="monitor-button secondary monitor-file">{questionImporting ? 'AI 整理中…' : '上传并自动诊断'}<input type="file" accept=".csv,.txt,.tsv,.md,.markdown,.docx" disabled={running || analyzing || questionImporting} onChange={importQuestions} /></label>{!running && !analyzing && results.length > 0 && resumeState.pendingCount > 0 && <button type="button" className="monitor-button secondary" onClick={() => resumeRun('resume')}>断点续跑（剩 {resumeState.pendingCount} 项）</button>}{!running && !analyzing && results.length > 0 && resumeState.failedCount > 0 && <button type="button" className="monitor-button secondary" onClick={() => resumeRun('retry-failed')}>仅重试失败（{resumeState.failedCount} 项）</button>}{running && api.detectCancel && <button type="button" className="monitor-button secondary" disabled={cancelling} onClick={cancelRun}>{cancelling ? '正在停止…' : '停止监控'}</button>}<button className="monitor-button primary monitor-run" disabled={running || analyzing || questionImporting} onClick={() => run()}>{running ? '采集中…' : analyzing ? 'AI 分析中…' : '开始诊断'}</button></div></div>
+          {(running || results.length > 0 || runIssues.length > 0) && <div className="monitor-progress" role="status">
+            有效 {resumeState.completedCount} / {plannedTotal}　·　待补 {resumeState.pendingCount}　
+            {resumeState.perPlatform.filter(p => p.pending).map(p => `${platformLabels[p.platform] || p.platform} 缺 ${p.pending}`).join(' · ')}
+          </div>}
+          {!running && runIssues.length > 0 && <div className="monitor-progress" role="alert">{runIssues.join(' · ')}</div>}
+          {running && Object.values(waiting).map(item => <div key={item.platform} className="monitor-progress" role="alert">
+            {item.platformLabel} · {item.message}（最多等待 3 分钟）
+            {item.message.includes('会话') && <button type="button" className="monitor-button secondary" onClick={() => api.retryProfile(item.platform)}>已关闭，重试</button>}
+          </div>)}
           {(running || analyzing) && <div className="monitor-progress" role="status" aria-live="polite">{running && progress ? `${progress.platformLabel ? `${progress.platformLabel} · ` : ''}${PROGRESS_LABELS[progress.stage] || progress.stage || '准备中'}${Number.isFinite(progress.total) ? ` · 第 ${(progress.index || 0) + 1}/${progress.total}` : ''}${progress.question ? ` · ${progress.question}` : ''}` : analysisStage || '正在生成专业 GEO 报告…'}</div>}
         </div>}</section>
         <main className="monitor-results">
@@ -851,7 +898,7 @@ export default function GeoMonitorPanel({ brand, api, onLogin, toast, onClose, o
             {activeTab === 'sources' && <section className="monitor-card"><div className="monitor-card-head"><div><h2>高权重信源分析</h2><p>按来源权威分与出现次数排序；归属由域名和模型语义共同识别</p></div><span className="geo-status">{stats.source_count || 0} 次引用</span></div>{stats.source_authority_ranking?.length ? <div className="geo-table-wrap"><table className="geo-source-table"><thead><tr><th>排名</th><th>信源</th><th>类型</th><th>归属</th><th>出现次数</th><th>权重分</th></tr></thead><tbody>{stats.source_authority_ranking.map((item, index) => <tr key={item.domain || `${item.title}-${index}`}><td>{index + 1}</td><td><b>{item.domain || item.title}</b><small>{item.title !== item.domain ? item.title : ''}</small></td><td>{SOURCE_LABELS[item.source_type] || item.source_type}</td><td><span className={`geo-pill ${item.ownership}`}>{item.ownership === 'target' ? '品牌自有' : item.ownership === 'competitor' ? `竞品${item.cited_brand ? ` · ${item.cited_brand}` : ''}` : '第三方'}</span></td><td>{item.uses}</td><td><div className="geo-score"><span>{item.authority_score}</span><i><b style={{ width: `${clamp(item.authority_score)}%` }} /></i></div></td></tr>)}</tbody></table></div> : <p className="muted">本次回答未解析到可验证的外部信源。</p>}</section>}
             {activeTab === 'competitors' && <div className="geo-dashboard"><section className="monitor-card geo-span-2"><div className="monitor-card-head"><div><h2>品牌声量与主要竞品</h2><p>按回答正文中的品牌提及次数计算</p></div><span className="geo-status">目标声量 {safeRate(stats.target_share_of_voice)}</span></div><BarList items={stats.brand_voice_ranking || []} valueOf={item => item.mentions} labelOf={item => `${item.brand}${item.is_target ? '（目标）' : ''}`} detailOf={item => `${item.mentions} 次 · ${Math.round(item.share_of_voice * 10000) / 100}%`} /></section><section className="monitor-card"><div className="monitor-card-head"><div><h2>竞品榜单</h2><p>进入回答的主要竞争品牌</p></div></div>{competitors.length ? <ol className="geo-rank-list">{competitors.map(item => <li key={item.brand}><span>{item.brand}</span><b>{item.mentions} 次</b></li>)}</ol> : <p className="muted">暂未识别到稳定竞品。</p>}</section><section className="monitor-card"><div className="monitor-card-head"><div><h2>竞争压力</h2><p>竞品来源与品牌缺席信号</p></div></div><div className="geo-mini-metrics"><div><strong>{safeRate(stats.competitor_citation_rate)}</strong><span>竞品引用率</span></div><div><strong>{stats.opportunity_count || 0}</strong><span>机会缺口</span></div><div><strong>{stats.competitor_count || 0}</strong><span>识别竞品</span></div></div></section></div>}
             {activeTab === 'report' && <section className="geo-professional-report-wrap"><div className="geo-report-reanalyze" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}><button type="button" className="monitor-button secondary" onClick={() => rerunAnalysis({ forceReextract: false })} disabled={analyzing || running}>{analyzing ? '分析中…' : '重新进行大模型分析（复用已抽 L1）'}</button><button type="button" className="monitor-button quiet" onClick={() => rerunAnalysis({ forceReextract: true })} disabled={analyzing || running}>强制全量重抽</button></div><ProfessionalGeoReport report={professionalReport} onExportPdf={exportProfessionalPdf} onCopy={copyReport} exporting={exportingPdf} /></section>}
-            {activeTab === 'answers' && <section className="monitor-card"><div className="monitor-card-head"><div><h2>回答与信源记录</h2><p>逐条核对回答、品牌提及、引用形式与证据截图</p></div><span className="geo-status">{valid.length}/{results.length} 有效</span></div>{results.map((item, index) => {
+            {activeTab === 'answers' && <section className="monitor-card"><div className="monitor-card-head"><div><h2>回答与信源记录</h2><p>逐条核对回答、品牌提及、引用形式与证据截图</p></div><span className="geo-status">有效 {stats.valid_samples}/{plannedTotal} · 失败 {sampleMaturity.failedAnswers} · 未执行 {sampleMaturity.pendingAnswers}</span></div>{results.map((item, index) => {
               const content = answerText(item).trim();
               const sources = sanitizeMonitorSources(item.citations?.items || []);
               const screenshotPath = item.evidence?.answerScreenshotPath;

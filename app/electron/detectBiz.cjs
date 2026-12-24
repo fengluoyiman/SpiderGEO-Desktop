@@ -16,6 +16,8 @@ const path = require('path');
 const { runDetection } = require('./detectRun.cjs');
 const { expandQuestionRuns } = require('./detectPlan.cjs');
 const { runWithConcurrency } = require('./detectMulti.cjs');
+const { schedulePlatform } = require('./monitorScheduler.cjs');
+const { replaceFile } = require('./monitorWrite.cjs');
 const {
   normalizeArchiveStore, listMonitorArchives, addMonitorArchive, deleteMonitorArchive,
 } = require('./monitorArchive.cjs');
@@ -23,6 +25,7 @@ const driver = require('./detectDriver.cjs');
 const { createLoginSessionController } = require('./loginSessions.cjs');
 const { PLATFORMS: PLATFORM_SPECS } = require('./platformRegistry.cjs');
 
+const { waitForHuman } = require('./monitorWait.cjs');
 const loginSessions = createLoginSessionController(driver);
 let closingLoginSessions = false;
 
@@ -43,7 +46,7 @@ for (const spec of Object.values(PLATFORM_SPECS)) {
     home: spec.home,
     async ask({ question, platformCtx, screenshotFile, evidenceMode = 'full' }) {
       if (!platformCtx?.page) throw new Error(`${spec.displayName}会话未初始化`);
-      return driver.askQuestion({ page: platformCtx.page, platform: spec.name, question, screenshotFile, evidenceMode });
+      return driver.askQuestion({ ...platformCtx, platform: spec.name, question, screenshotFile, evidenceMode });
     },
   };
 }
@@ -86,7 +89,8 @@ function loadArchiveStore() {
 function saveArchiveStore(store) {
   const file = archiveFile();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(normalizeArchiveStore(store), null, 2), 'utf8');
+  fs.writeFileSync(file + '.tmp', JSON.stringify(normalizeArchiveStore(store)), 'utf8');
+  replaceFile(file + '.tmp', file);
 }
 
 function stamp() {
@@ -97,7 +101,7 @@ function stamp() {
 async function executePlatformRun({
   platform = 'doubao', questions = [], brandDir = '默认', browser = 'edge',
   minimizeBrowser = true, rounds = 1, evidenceMode = 'full',
-  platformQuestionsOverride = null,
+  platformQuestionsOverride = null, yieldSlot = wait => wait(),
   signal = { cancelled: false }, push = () => {},
 } = {}) {
   const spec = platformSpec(platform);
@@ -108,27 +112,62 @@ async function executePlatformRun({
   if (!expandedQuestions.length) {
     return { platform, displayName: spec.displayName, results: [], cancelled: false, blocked: false, requiresHuman: false };
   }
+  return schedulePlatform({
+    platform, displayName: spec.displayName, expanded: expandedQuestions, signal, push,
+    execute: (list, control, notify) => executePageRun({
+      platform, spec, brandDir, browser, minimizeBrowser, evidenceMode, yieldSlot,
+      expandedQuestions: list, signal: control, push: notify,
+    }),
+  });
+}
+
+async function executePageRun({ platform, spec, brandDir, browser, minimizeBrowser, evidenceMode,
+  yieldSlot, expandedQuestions, signal, push }) {
   /* 启动监控前先关闭同平台遗留的登录窗口，避免共用同一个 persistent profile 目录触发浏览器锁冲突 */
   await loginSessions.close(spec.name).catch(() => {});
-  const { ctx, page } = await driver.openBrowser({ browser, headless: false, platform });
-  const platformCtx = { page };
+  const notify = message => push({ platform, platformLabel: spec.displayName, stage: message ? 'human-wait' : 'human-done', message });
+  const open = () => driver.openBrowser({ browser, headless: false, platform });
+  const { ctx, page } = await open().catch(async error => {
+    if (error.code !== 'PROFILE_BUSY') throw error;
+    const retries = signal.retries ||= new Map();
+    retries.set(platform, false);
+    try {
+      await yieldSlot(() => waitForHuman({ code: error.code, message: error.message, signal, notify,
+        check: async () => retries.get(platform) }));
+      return open();
+    } finally { retries.delete(platform); }
+  });
+  const waitOnPage = async (code, message, check) => {
+    await driver.setBrowserWindowState({ ctx, page, state: 'normal' }).catch(() => {});
+    await page.bringToFront().catch(() => {});
+    let ready;
+    await yieldSlot(async () => {
+      ready = await waitForHuman({ signal, code, message, check, notify, closed: () => page.isClosed() });
+    });
+    if (minimizeBrowser) await driver.setBrowserWindowState({ ctx, page, state: 'minimized' }).catch(() => {});
+    return ready;
+  };
+  const platformCtx = { page, signal, waitForVerification: adapter =>
+    waitOnPage('VERIFICATION_REQUIRED', '请在原窗口完成人机验证，完成后自动继续', async () => {
+      const state = await adapter.verificationState();
+      return state?.required === false && await page.evaluate(() => document.readyState !== 'loading' && !!document.body?.innerText);
+    }) };
   try {
-    const s = await driver.detectLoginState({ page, platform });
-    push({ platform, platformLabel: spec.displayName, stage: 'login', loggedIn: s.loggedIn });
+    let s = await driver.detectLoginState({ page, platform });
     if (!s.loggedIn) {
-      const detail = s.loginWall ? '页面要求登录（扫码/账号登录）' : '未检测到可用登录态';
-      const error = new Error(`${spec.displayName}未登录（${detail}）：请先点击“登录${spec.displayName}”完成一次登录`);
-      error.code = 'LOGIN_REQUIRED';
-      error.requiresHuman = true;
-      throw error;
+      s = await waitOnPage('LOGIN_REQUIRED', '请在原窗口登录，登录后自动继续', async () => {
+        const current = await driver.detectLoginState({ page, platform, waitMs: 900 });
+        return current.loggedIn && current;
+      });
     }
+    push({ platform, platformLabel: spec.displayName, stage: 'login', loggedIn: s.loggedIn });
     if (minimizeBrowser) {
       const windowState = await driver.setBrowserWindowState({ ctx, page, state: 'minimized' }).catch(error => ({ applied: false, reason: String(error?.message || error) }));
       push({ platform, platformLabel: spec.displayName, stage: 'browser-window', minimized: windowState.applied === true, windowState: windowState.state || '', reason: windowState.reason || '' });
     }
     const results = await runDetection({
       questions: expandedQuestions, signal,
-      minIntervalMs: 2500,
+      minIntervalMs: 20000, cooldownMs: 5000,
       /* 首条问题直接复用 openBrowser + 登录检查已经确认可用的输入框，
          避免浏览器打开后再次整页导航。后续样本仍创建独立新对话。 */
       beforeAsk: async (_question, index) => {
@@ -163,14 +202,14 @@ async function executeMultiPlatformRun({
   platformQuestionsMap = null,
   signal = { cancelled: false }, push = () => {}, concurrency = 3,
 } = {}) {
-  const outputs = await runWithConcurrency(selected, async platform => {
+  const outputs = await runWithConcurrency(selected, async (platform, _index, yieldSlot) => {
     try {
       const override = platformQuestionsMap && Array.isArray(platformQuestionsMap[platform])
         ? platformQuestionsMap[platform]
         : null;
       return await executePlatformRun({
         platform, questions, brandDir, browser, minimizeBrowser, rounds, evidenceMode,
-        platformQuestionsOverride: override, signal, push,
+        platformQuestionsOverride: override, signal, push, yieldSlot,
       });
     } catch (error) {
       const spec = platformSpec(platform);
@@ -200,6 +239,7 @@ function register(opts = {}) {
     Object.entries(PLATFORMS).map(([name, spec]) => ({ name, displayName: spec.displayName })));
 
   ipcMain.handle('detect:login', async (e, { platform = 'doubao' } = {}) => {
+    if (running) throw new Error('监控中请在已打开的平台窗口登录');
     const spec = platformSpec(platform);
     return loginSessions.open({ platform: spec.name, displayName: spec.displayName, home: spec.home });
   });
@@ -211,6 +251,7 @@ function register(opts = {}) {
 
   ipcMain.handle('detect:logout', async (_e, { platform = 'doubao' } = {}) => {
     const spec = platformSpec(platform);
+    if (running) throw new Error('请先停止监控再退出登录');
     await loginSessions.close(spec.name);
     fs.rmSync(driver.profileDirFor(spec.name), { recursive: true, force: true });
     return { cleared: true, platform: spec.name };
@@ -261,6 +302,12 @@ function register(opts = {}) {
     try {
       return { reqId: runId, ...(await executeMultiPlatformRun({ selected, questions, brandDir, browser, minimizeBrowser, rounds, evidenceMode, platformQuestionsMap, signal, push, concurrency })) };
     } finally { running = null; }
+  });
+
+  ipcMain.handle('detect:retry-profile', (event, platform) => {
+    if (running?.sender !== event.sender || !running.signal.retries?.has(platform)) return false;
+    running.signal.retries.set(platform, true);
+    return true;
   });
 
   ipcMain.handle('detect:cancel', () => {

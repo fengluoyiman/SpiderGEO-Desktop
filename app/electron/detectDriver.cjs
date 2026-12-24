@@ -2,7 +2,7 @@
  * 检测驱动（共享核心，CLI 与 IPC detectBiz 复用）
  *
  * 依赖 playwright-core 驱动系统 Edge/Chrome（免下载浏览器）。
- * 会话：每平台独立持久化 profile（AppData/Local/spider-geo/detect-profile-<平台>），
+ * 会话：每平台独立持久化 profile（应用数据目录/detect-profile-<平台>），
  * 首次手动登录后复用 cookie。
  *
  * 平台差异全部来自 platformRegistry：首页、适配器、网络采集层。
@@ -16,41 +16,31 @@
 const { chromium } = require('playwright-core');
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
+const { getAppDataDir, getBrowserCandidates, normalizeBrowser, resolveBrowserExecutable } = require('./platformPaths.cjs');
 const {
   CANDIDATE_INPUT_SELECTORS,
   LOGIN_BTN_SELECTOR, createStabilityDetector, decideLoginState,
-  dismissInformationalDialogs, sanitizeAnswerText,
+  dismissInformationalDialogs, sanitizeAnswerText, isNonContentSourceUrl,
 } = require('./detectSelectors.cjs');
 const { resolvePlatform, listPlatforms, getPlatform } = require('./platformRegistry.cjs');
 const { normalizeDetectionResult } = require('./detectionSchema.cjs');
 
+const { profileError } = require('./monitorWait.cjs');
 const DEFAULT_HOME = 'https://www.doubao.com/chat/';
-const DEFAULT_PROFILE_ROOT = path.join(os.homedir(), 'AppData', 'Local', 'spider-geo');
+const DEFAULT_PROFILE_ROOT = getAppDataDir();
 const DEFAULT_PROFILE = path.join(DEFAULT_PROFILE_ROOT, 'detect-profile');
-const EDGE_EXECUTABLES = [
-  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-];
-const CHROME_EXECUTABLES = [
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-];
+const EDGE_EXECUTABLES = getBrowserCandidates({ browser: 'edge' });
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-function normalizeBrowser(browser = 'edge') {
-  return String(browser || 'edge').toLowerCase() === 'chrome' ? 'chrome' : 'edge';
-}
+// 同一次登录态加载故障只刷新一次，恢复后才允许处理下一次独立的超时。
+const refreshedSessions = new WeakSet();
 
 function resolveEdgeExecutable() {
   return EDGE_EXECUTABLES.find(fs.existsSync) || null;
 }
 
-function resolveExecutable({ browser = 'edge' } = {}) {
-  const mode = normalizeBrowser(browser);
-  const candidates = mode === 'edge' ? EDGE_EXECUTABLES : CHROME_EXECUTABLES;
-  return candidates.find(fs.existsSync) || null;
+function resolveExecutable({ browser = 'edge', fallback = false } = {}) {
+  return resolveBrowserExecutable({ browser, fallback })?.executablePath || null;
 }
 
 /** 平台独立 profile：各站点 cookie 互不干扰，登录态可并存。 */
@@ -82,30 +72,29 @@ async function firstVisibleSelector(page, selectors) {
 /** 打开持久会话浏览器；默认可见（登录需要）。传 headless:true 跳过可见窗口。 */
 async function openBrowser({ headless = false, browser = 'edge', platform = 'doubao', profileDir = '', home = '' } = {}) {
   const spec = resolvePlatform(platform);
-  const selectedBrowser = normalizeBrowser(browser);
-  const exe = resolveExecutable({ browser: selectedBrowser });
-  if (!exe) {
-    const err = new Error(selectedBrowser === 'edge' ? '未找到 Microsoft Edge 浏览器' : '未找到 Google Chrome 浏览器');
-    err.browser = selectedBrowser;
+  const selected = resolveBrowserExecutable({ browser });
+  if (!selected) {
+    const err = new Error('未找到 Microsoft Edge 或 Google Chrome，请安装其中一个浏览器');
+    err.browser = normalizeBrowser(browser);
     err.code = 'NO_BROWSER';
     throw err;
   }
+  const { browser: selectedBrowser, executablePath: exe } = selected;
   const targetProfile = profileDir || profileDirFor(spec.name);
   const targetHome = home || spec.home || DEFAULT_HOME;
   fs.mkdirSync(targetProfile, { recursive: true });
   const ctx = await chromium.launchPersistentContext(targetProfile, {
     executablePath: exe,
+    chromiumSandbox: true,
     headless,
     viewport: null,
     args: [
-      '--disable-blink-features=AutomationControlled',
-      '--start-maximized',
+      process.platform === 'darwin' ? '--window-size=1360,900' : '--start-maximized',
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
     ],
-    ignoreDefaultArgs: ['--enable-automation'],
-  });
+  }).catch(error => { throw profileError(error, spec.displayName); });
   const page = ctx.pages()[0] || await ctx.newPage();
   /* 首页只需开始响应即可；输入框就绪由 detectLoginState 精确判断。
      等完整 DOMContentLoaded 会被平台大量异步脚本拖慢。 */
@@ -126,6 +115,14 @@ async function detectLoginState({ page, platform = 'doubao', waitMs = 15000 } = 
   while (Date.now() - t0 < waitMs) {
     /* 登录检查前先关闭明确的产品宣传层；登录/验证层保持人工处理。 */
     await adapter.dismissBlockingUi?.();
+    if (adapter.sessionTimeout && await adapter.sessionTimeout()) {
+      if (!refreshedSessions.has(page) && !(await adapter.verificationState()).required) {
+        refreshedSessions.add(page);
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        continue;
+      }
+      return { loggedIn: false, usable: false, inputSel: null, loginWall: true };
+    }
     const loginSel = isDoubao ? await firstVisibleSelector(page, [LOGIN_BTN_SELECTOR]) : null;
     const inputSel = await firstVisibleSelector(page, CANDIDATE_INPUT_SELECTORS);
     /* 已登录账号也可能保留“登录”入口；真正决定能否提问的是可用聊天输入框。 */
@@ -133,6 +130,7 @@ async function detectLoginState({ page, platform = 'doubao', waitMs = 15000 } = 
       const loginWall = await adapter.loginWall?.().catch(() => false);
       /* 非豆包平台：匿名可看到输入框，登录墙存在才算未登录 */
       const hasLoginButton = isDoubao ? Boolean(loginSel) : Boolean(loginWall);
+      if (!hasLoginButton) refreshedSessions.delete(page);
       return { loggedIn: !hasLoginButton, usable: true, inputSel, loginBtn: Boolean(loginSel), loginWall };
     }
     if (isDoubao) {
@@ -176,6 +174,14 @@ async function startNewConversation({ page, platform = 'doubao', home = '', wait
   } catch {}
   if (!spaResetDone) {
     await page.goto(targetHome, { waitUntil: 'commit', timeout: 30000 });
+  }
+  if (spec.name === 'yuanbao') {
+    // 元宝有时在新对话输入框出现后才移除上一条回答，导致较短的新回复无法超过旧基线。
+    const oldAnswer = page.locator('.agent-chat__bubble--ai .hyc-content-md').last();
+    if (!await oldAnswer.waitFor({ state: 'hidden', timeout: 2500 }).then(() => true, () => false)) {
+      await page.goto(targetHome, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await oldAnswer.waitFor({ state: 'hidden', timeout: 5000 });
+    }
   }
   await adapter.dismissBlockingUi?.();
   const state = await detectLoginState({ page, platform: spec.name, waitMs });
@@ -251,6 +257,26 @@ function detectQuotaExhaustedMessage(text = '') {
   return QUOTA_EXHAUSTED_RE.test(cleaned);
 }
 
+function isNewChatPage(platform, before, current) {
+  if (current === before) return false;
+  try {
+    const url = new URL(current);
+    const allowed = {
+      qwen: /(^|\.)qianwen\.com$/,
+      doubao: /(^|\.)doubao\.com$/,
+      deepseek: /^chat\.deepseek\.com$/,
+    }[platform];
+    return url.protocol === 'https:' && Boolean(allowed?.test(url.hostname))
+      && /^\/(?:chat|c|conversation|a\/chat\/s)\/[\w-]+\/?$/.test(url.pathname);
+  } catch { return false; }
+}
+
+function matchesAnswer(text, reference) {
+  const compact = value => String(value || '').replace(/\s+/g, '');
+  const key = compact(reference).slice(0, 48);
+  return key.length >= 16 && !/<(?:script|html|!doctype)\b|window\[['"]javaToNodeDataList/i.test(text) && compact(text).includes(key);
+}
+
 function chooseAnswerSnapshot(domAnswer = {}, fallbackAnswer = {}, networkText = '') {
   const domText = sanitizeAnswerText(domAnswer?.text || '');
   const fallbackText = sanitizeAnswerText(fallbackAnswer?.text || '');
@@ -267,7 +293,7 @@ function chooseAnswerSnapshot(domAnswer = {}, fallbackAnswer = {}, networkText =
   const snippet = preferredText.slice(0, Math.min(60, preferredText.length));
   const sameAnswer = (prefix && networkAnswer.startsWith(prefix))
     || (preferredText.length >= 40 && preferredText.length < 420 && snippet && networkAnswer.includes(snippet));
-  if (sameAnswer) {
+  if (sameAnswer && matchesAnswer(networkAnswer, preferredText)) {
     return {
       ...preferred,
       text: networkAnswer,
@@ -305,6 +331,7 @@ function mergeCitationSnapshots(domCitations = {}, networkItems = []) {
     const seen = new Map();
     for (const item of input || []) {
       const rawUrl = String(item?.url || '').trim();
+      if (rawUrl && isNonContentSourceUrl(rawUrl)) continue;
       const urlKey = canonicalCitationUrlKey(rawUrl);
       const cleanUrl = urlKey || rawUrl;
       const key = cleanUrl || `${item?.title || ''}\n${item?.visibleText || ''}`;
@@ -378,7 +405,7 @@ function mergeCitationSnapshots(domCitations = {}, networkItems = []) {
  */
 async function askQuestion({
   page, platform = 'doubao', question, screenshotFile, quietMs = 3000, answerTimeoutMs = 150000,
-  evidenceMode = 'full',
+  evidenceMode = 'full', waitForVerification, signal,
 }) {
   const spec = resolvePlatform(platform);
   const platformName = spec.displayName;
@@ -386,7 +413,9 @@ async function askQuestion({
   const adapter = spec.buildAdapter({ page });
   await adapter.dismissBlockingUi?.();
   const initialBlock = await adapter.verificationState?.().catch(() => ({ required: false }));
-  if (initialBlock?.required) {
+  if (initialBlock?.required && waitForVerification) {
+    await waitForVerification(adapter);
+  } else if (initialBlock?.required) {
     const error = new Error(initialBlock.reason || `${platformName}要求安全验证：请先点击“登录${platformName}”打开可见窗口完成验证，再重新开始检测`);
     error.code = 'VERIFICATION_REQUIRED';
     error.requiresHuman = true;
@@ -394,7 +423,8 @@ async function askQuestion({
   }
   /* 网络监听必须先于发送挂载，避免漏掉首帧。 */
   const network = spec.createNetwork({ page });
-  const submission = await adapter.sendQuestion(question);
+  const beforeUrl = page.url();
+  const submission = await adapter.sendQuestion(question).catch(error => { network.dispose(); throw error; });
   const { baselineLength: baselineLen, baselineAnswerLength = 0, baselineMessageKey = '' } = submission;
   const inputSel = submission.inputSelector;
   const sendSel = submission.sendSelector;
@@ -404,19 +434,34 @@ async function askQuestion({
   const conservativeQuietMs = Math.max(quietMs, 10000);
   const fastQuietMs = Math.max(1500, Math.min(2200, Number(quietMs) || 1800));
   const det = createStabilityDetector({ quietMs: conservativeQuietMs });
-  const t0 = Date.now();
+  let t0 = Date.now();
   const submittedAt = new Date().toISOString();
   let answerStarted = false;
   let answerStartedAt = '';
   let done = false;
   let fastCompleted = false;
   let timedOutWithContent = false;
+  let reopened = false;
+  let lastRecordCount = -1;
+  let netSnap = {};
   let lastAnswer = { text: '', html: '', length: 0, messageKey: '' };
   const timeline = [];
   while (Date.now() - t0 < answerTimeoutMs) {
     /* 回答期间出现的普通宣传层可以安全关闭；登录/验证层不自动处理。 */
     await dismissInformationalDialogs(page);
     const blocked = await adapter.verificationState?.().catch(() => ({ required: false }));
+    if (signal?.cancelled) { network.dispose(); throw new Error('已停止监控'); }
+    if (['deepseek', 'yuanbao'].includes(platformId) && await adapter.loginWall().catch(() => false)) {
+      network.dispose();
+      throw Object.assign(new Error(platformName + ' 登录状态失效，请登录后补测'), { code: 'LOGIN_REQUIRED', requiresHuman: true });
+    }
+    if (blocked?.required && waitForVerification) {
+      const pausedAt = Date.now();
+      try { await waitForVerification(adapter); }
+      catch (error) { network.dispose(); throw error; }
+      t0 += Date.now() - pausedAt;
+      continue;
+    }
     if (blocked?.required) {
       network.dispose();
       const error = new Error(blocked.reason || `${platformName}要求安全验证：请先点击“登录${platformName}”打开可见窗口完成验证，再重新开始检测`);
@@ -426,7 +471,11 @@ async function askQuestion({
     }
     lastAnswer = await adapter.answerSnapshot();
     const generation = await adapter.generationState?.().catch(() => ({ generating: false, copyButton: false, answerStillStreaming: false }));
-    const netSnap = network.snapshot();
+    const count = network.recordCount();
+    if (count !== lastRecordCount) {
+      lastRecordCount = count;
+      netSnap = network.snapshot();
+    }
     const len = Number(lastAnswer?.length) || 0;
     const hasAnswerRegion = lastAnswer?.selectorMatched && lastAnswer.selectorMatched !== 'no-answer-region' && lastAnswer.selectorMatched !== 'page-without-answer';
     const elapsedMs = Date.now() - t0;
@@ -434,6 +483,14 @@ async function askQuestion({
     if ((len > baselineAnswerLength || messageChanged) && !answerStarted) {
       answerStarted = true;
       answerStartedAt = new Date().toISOString();
+    }
+    // 平台已创建对话但正文仍停在加载页，只回读本次新生成的地址一次，不重发问题。
+    const currentUrl = page.url();
+    if (!reopened && !answerStarted && elapsedMs > 45000 && isNewChatPage(platformId, beforeUrl, currentUrl)
+      && !generation?.generating && !generation?.answerStillStreaming) {
+      reopened = true;
+      await page.goto(currentUrl, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
+      continue;
     }
     const s = det.sample(len);
     const answerReady = hasAnswerRegion && len >= Math.max(20, baselineAnswerLength + 1);
@@ -466,9 +523,6 @@ async function askQuestion({
     if ((diagnostic.length || diagnostic.text?.length || 0) >= 20) {
       lastAnswer = diagnostic;
       timedOutWithContent = true;
-    } else if (networkAnswer.length >= 20) {
-      lastAnswer = { text: networkAnswer, html: '', length: networkAnswer.length, selectorMatched: 'network-response', messageKey: 'network-response' };
-      timedOutWithContent = true;
     } else {
       network.dispose();
       const error = new Error(`回答生成超时，未等到当前回答稳定（当前内容 ${diagnostic.length || diagnostic.text?.length || 0} 字，选择器 ${diagnostic.selectorMatched || 'none'}）`);
@@ -486,6 +540,14 @@ async function askQuestion({
   const answerSnapshot = await adapter.answerSnapshot().catch(() => lastAnswer);
   const networkResult = network.snapshot();
   const finalAnswer = chooseAnswerSnapshot(answerSnapshot, lastAnswer, networkResult.answer);
+  if (reopened) {
+    const matched = await page.evaluate(q => document.body.innerText.replace(/\s/g, '').includes(q), question.replace(/\s/g, '')).catch(() => false);
+    if (!matched) { network.dispose(); throw Error('重新打开的对话未匹配本次问题'); }
+  }
+  if (/<(?:script|html|!doctype)\b|^\[未支持的消息类型\]/i.test(finalAnswer.text?.trim().slice(0, 25) || '')) {
+    network.dispose();
+    throw Error('未取得有效回答正文');
+  }
   if (detectQuotaExhaustedMessage(finalAnswer.text)) {
     network.dispose();
     const error = new Error(`${platformName}返回额度耗尽提示（${finalAnswer.text.slice(0, 80)}），未将其计为有效回答`);
@@ -495,9 +557,11 @@ async function askQuestion({
   /* 当前回答的网页来源为准；网络响应只补字段或在网页来源为空时兜底。 */
   const domCitations = await adapter.citationSnapshot().catch(() => ({ items: [], acquisition: 'snapshot-failed' }));
   network.dispose();
-  const networkCitations = typeof network.resolveCitationUrls === 'function'
-    ? await network.resolveCitationUrls(networkResult.citations || [])
-    : (networkResult.citations || []);
+  // 仅使用与当前可见回答吻合的网络内容。来源面板完整时不再逐一请求无关候选链接。
+  const related = matchesAnswer(networkResult.answer, finalAnswer.text) || matchesAnswer(finalAnswer.text, networkResult.answer);
+  const candidates = related ? networkResult.citations || [] : [];
+  const networkCitations = domCitations.items?.length ? candidates
+    : typeof network.resolveCitationUrls === 'function' ? await network.resolveCitationUrls(candidates) : candidates;
   const citations = mergeCitationSnapshots(domCitations, networkCitations);
   let screenshotPath = '';
   let fullPageScreenshotPath = '';
@@ -527,7 +591,7 @@ async function askQuestion({
       quietMs,
       fastCompleted,
       evidenceMode: mode,
-      stable: !timedOutWithContent,
+      stable: !timedOutWithContent, recovered: reopened,
       warning: timedOutWithContent ? '回答已采集，但未满足稳定窗口；已保留当前完整内容与可用信源' : '',
       inputSelector: inputSel,
       sendSelector: sendSel,
@@ -541,6 +605,6 @@ module.exports = {
   DEFAULT_HOME, DEFAULT_PROFILE, DEFAULT_PROFILE_ROOT, EDGE_EXECUTABLES,
   resolveEdgeExecutable, resolveExecutable, normalizeBrowser, openBrowser, detectLoginState,
   ensureChatMode, startNewConversation, setBrowserWindowState, askQuestion, firstVisibleSelector,
-  shouldFinishAnswer, isAnswerComplete, detectQuotaExhaustedMessage, chooseAnswerSnapshot, mergeCitationSnapshots, profileDirFor,
+  shouldFinishAnswer, isAnswerComplete, detectQuotaExhaustedMessage, isNewChatPage, matchesAnswer, chooseAnswerSnapshot, mergeCitationSnapshots, profileDirFor,
   listPlatforms, getPlatform, resolvePlatform,
 };

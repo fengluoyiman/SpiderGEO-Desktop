@@ -56,6 +56,7 @@ function compactDetectionResult(result = {}) {
       code: text(result.meta?.code, 80),
       requiresHuman: result.meta?.requiresHuman === true,
       stable: result.meta?.stable !== false,
+      recovered: result.meta?.recovered === true,
       warning: text(result.meta?.warning, 600),
       diagnostic: diagnostic ? {
         length: Number(diagnostic.length || diagnostic.text?.length) || 0,
@@ -115,6 +116,7 @@ function compactAnalysis(raw = {}) {
       sourceType: text(item?.sourceType, 80),
       ownership: text(item?.ownership, 80),
       opened: item?.opened === true,
+      method: text(item?.method, 20),
       visibleLength: Number(item?.visibleLength) || 0,
       headings: (Array.isArray(item?.headings) ? item.headings : []).slice(0, 20).map(heading => ({ level: text(heading?.level, 20), text: text(heading?.text, 300) })),
       formats: (Array.isArray(item?.formats) ? item.formats : []).slice(0, 20).map(value => text(value, 160)),
