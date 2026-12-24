@@ -94,7 +94,7 @@ description: 帮第一次购买的读者按使用场景选型
 
 ## 数据和源码
 
-品牌、画布和设置保存在 `%LOCALAPPDATA%\spider-geo\data.json`，`data.json.bak` 保留上一版。API Key 使用系统加密功能保存在本机。调用外部服务时，相关素材、写作指令或待分析的回答会发送给所选服务。请先确认资料可以对外使用。
+品牌、画布和设置保存在本机。Windows 的数据文件是 `%LOCALAPPDATA%\spider-geo\data.json`，Mac 的数据文件是 `~/Library/Application Support/spider-geo/data.json`。`data.json.bak` 保留上一版。API Key 使用系统加密功能保存在本机。调用外部服务时，相关素材、写作指令或待分析的回答会发送给所选服务。请先确认资料可以对外使用。
 
 公开版不附带个人知识库、监控存档、登录信息或模型密钥。两个安装包都可从 [Releases](https://github.com/fengluoyiman/SpiderGEO-Desktop/releases) 下载对应的 SHA-256 校验文件。
 

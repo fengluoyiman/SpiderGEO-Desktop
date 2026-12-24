@@ -50,7 +50,7 @@ jobs:
           bundle="$mount/SpiderGEO.app"
           uname -m
           lipo -archs "$bundle/Contents/MacOS/SpiderGEO"
-          lipo -verify_arch x86_64 arm64 "$bundle/Contents/MacOS/SpiderGEO"
+          lipo "$bundle/Contents/MacOS/SpiderGEO" -verify_arch x86_64 arm64
           codesign --verify --deep --strict "$bundle"
           node scripts/checkArchive.cjs "$bundle/Contents/Resources/app.asar"
           npm run selftest -- "$bundle"

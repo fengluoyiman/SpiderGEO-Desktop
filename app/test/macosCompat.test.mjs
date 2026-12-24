@@ -145,7 +145,7 @@ test('Mac 安装包链接和通用包的版本一致，云端在只读映像上�
   assert.ok(read('../../README.md').includes('/releases/download/v' + version + '/SpiderGEO-' + version + '-universal.dmg'));
   const workflow = read('../../.github/workflows/desktop.yml');
   assert.match(workflow, /hdiutil attach -readonly/);
-  assert.match(workflow, /lipo -verify_arch x86_64 arm64/);
+  assert.ok(workflow.includes('lipo "$bundle/Contents/MacOS/SpiderGEO" -verify_arch x86_64 arm64'));
   assert.doesNotMatch(workflow, /secrets[.]|contents: write|codesign --force/);
 });
 
